@@ -9,6 +9,7 @@
       pkgs = import nixpkgs { inherit system; };
       core = pkgs.callPackage ./nix/core.nix { };
       libraries = with pkgs; [
+        alsa-lib
         fontconfig
         freetype
         libxkbcommon

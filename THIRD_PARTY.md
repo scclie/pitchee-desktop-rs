@@ -35,10 +35,10 @@ close error before replacing retained audio
 
 the pinned nixpkgs revision in `flake.lock` supplies rust/cargo, pkg-config,
 fontconfig/freetype (fonts), libxkbcommon (keyboard), wayland and libxcb (window
-systems), and the vulkan loader (gpui's blade renderer). the running nixos
-system supplies its graphics driver and installed fonts. alsa is not used by
-this foundation: no audio or microphone dependency is enabled. it belongs in
-the later capture task, not this window-only shell.
+systems), the vulkan loader (gpui's blade renderer), and alsa-lib development
+headers and runtime libraries for microphone capture
+the running nixos system supplies its graphics driver, installed fonts and
+existing audio services, the development shell does not change those services
 
 ## pitchee core and offline models
 
@@ -92,5 +92,15 @@ the later capture task, not this window-only shell.
   dependency. `Cargo.lock` retains both crates' registry checksums, and upstream
   license files remain in their crate sources
 
-no audio capture, microphone access, telemetry, remote inference, or medical
-assessment ui is implemented. the window remains the static task 1 foundation.
+## microphone capture
+
+- `cpal` 0.16.0, Apache-2.0, https://github.com/RustAudio/cpal, opens the
+  default input device at its native rate and channel count through alsa on linux
+- published crate sha-256:
+  `cbd307f43cc2a697e2d1f8bc7a1d824b5269e052209e28883e5bc04d095aaa3f`
+- `Cargo.lock` records transitive pins and checksums, upstream license files
+  remain in the original crate sources
+- microphone access starts only through an explicit `Capture::start` call
+  the window does not call the capture backend yet
+
+no telemetry, remote inference, or medical assessment ui is implemented
