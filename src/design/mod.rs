@@ -1,8 +1,9 @@
 //! literal tokens from the pinned Android source listed in tests/fixtures/android_design_tokens.json
 //!
-//! themeColorScheme uses Compose color-space interpolation and is outside this module
+//! derived theme roles use finite published-Compose oracle tables without runtime color math
 
 pub mod colors;
 pub mod layout;
 pub mod palette;
+pub mod theme;
 pub mod typography;

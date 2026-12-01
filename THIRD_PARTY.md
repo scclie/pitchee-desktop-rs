@@ -119,5 +119,31 @@ no telemetry, remote inference, or medical assessment ui is implemented
 - `tests/fixtures/android_design_tokens.json` records the full pinned URLs,
   per-file SHA-256 and independently source-extracted values
   tests use this self-contained fixture without depending on ignored docs
-- `themeColorScheme` uses Compose color-space interpolation
-  derived color roles, active theme application and rendering are outside this port
+- `themeColorScheme` derived roles are now finite tables in `src/design/theme_tables.rs`
+  active theme application and rendering remain outside this port
+
+## android derived theme oracle
+
+- the same GPL-3.0-only Android source pin above supplies unchanged base schemes,
+  tokens, palette seeds, `themeColorScheme` and `contrastingContent` expressions
+  `tools/android-theme/source.sha256` verifies the two Kotlin files and version catalog
+  the extracted ranges have no file-header copyright or license notices to remove
+  original upstream legal notices and `LICENSE` remain applicable
+- `tests/fixtures/android_theme_roles.csv` is the independently generated output of
+  these expressions calling published Android Compose bytecode on a host JVM
+  its sha-256 is `41f938ef10518e0eced30837783797f73e7021dc23e46ab365770d82b5338082`
+- Compose BOM `2026.09.00` selects Android ui-graphics, ui-util and runtime `1.12.1`
+  and Android Material3 `1.4.0`, AndroidX collection-jvm `1.4.2` supports this call path
+  AndroidX is Apache-2.0, copyright the Android Open Source Project
+  source and original notices: https://android.googlesource.com/platform/frameworks/support/
+  license: https://www.apache.org/licenses/LICENSE-2.0
+- the opt-in oracle downloads Kotlin compiler/support `2.2.10`, kotlin-reflect `1.6.10`,
+  kotlinx-coroutines-core-jvm `1.8.0` and JetBrains annotations `13.0`
+  these JetBrains projects are Apache-2.0, their original notices remain in the
+  upstream artifacts at https://repo.maven.apache.org/maven2/org/jetbrains/
+- `tools/android-theme` retains exact artifact URLs, hashes and source extraction
+  no jars, AARs, compiler binaries or generated oracle build artifacts are checked in
+  these oracle artifacts are neither Cargo dependencies nor application runtime code
+  this provenance summary is not a binary redistribution notice bundle
+- the output covers BOM-selected published expressions, not a fully resolved Android
+  APK, device instrumentation or screenshot comparison
