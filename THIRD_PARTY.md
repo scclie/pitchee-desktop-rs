@@ -147,3 +147,25 @@ no telemetry, remote inference, or medical assessment ui is implemented
   this provenance summary is not a binary redistribution notice bundle
 - the output covers BOM-selected published expressions, not a fully resolved Android
   APK, device instrumentation or screenshot comparison
+
+## pitchee android icons and logo
+
+- source: https://github.com/Project-Pitchee/Pitchee-Android at full revision
+  `28d5bc57c3461da79d778c4376b5eb223ba5faae`
+- `assets/icons` converts all 28 original `app/src/main/res/drawable/ic_*.xml`
+  vectors without changing path strings, viewports, paint order or translations
+  `assets/images/pitchee_logo.png` retains the original drawable-nodpi PNG bytes
+- `assets/android-assets.json` records complete immutable source URLs and source
+  and converted-output sha-256 identities
+  `tests/fixtures/android-assets` retains independently copied source XML and hashes
+- license: GPL-3.0-only per upstream README and GNU General Public License,
+  Version 3 in the original upstream `LICENSE`
+  https://github.com/Project-Pitchee/Pitchee-Android/blob/28d5bc57c3461da79d778c4376b5eb223ba5faae/LICENSE
+  original legal notices remain applicable and the original XML files have no
+  file-header notices to remove
+  no separate permissive license for the logo or source graphics is asserted
+- the opt-in importer uses exact test-only `roxmltree` 0.20.0 (MIT OR Apache-2.0)
+  and `sha2` 0.10.9 (MIT OR Apache-2.0), already resolved in `Cargo.lock`
+  upstream sources: https://github.com/RazrFalcon/roxmltree and
+  https://github.com/RustCrypto/hashes
+  crate license files and registry checksums remain in their original sources

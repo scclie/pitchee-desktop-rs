@@ -1,0 +1,150 @@
+{
+  "revision": "28d5bc57c3461da79d778c4376b5eb223ba5faae",
+  "files": [
+    {
+      "source": "app/src/main/res/drawable/ic_arrow_back.xml",
+      "url": "https://raw.githubusercontent.com/Project-Pitchee/Pitchee-Android/28d5bc57c3461da79d778c4376b5eb223ba5faae/app/src/main/res/drawable/ic_arrow_back.xml",
+      "sha256": "91271e79270c06095fbe4f5886a9a2710020f6d170141d020873d5f6f02ef0c2"
+    },
+    {
+      "source": "app/src/main/res/drawable/ic_book.xml",
+      "url": "https://raw.githubusercontent.com/Project-Pitchee/Pitchee-Android/28d5bc57c3461da79d778c4376b5eb223ba5faae/app/src/main/res/drawable/ic_book.xml",
+      "sha256": "6226e4a161a7e9e321f8ce0edda7de90b77a7655bab8ea8dcfe1c01789ddf074"
+    },
+    {
+      "source": "app/src/main/res/drawable/ic_calendar.xml",
+      "url": "https://raw.githubusercontent.com/Project-Pitchee/Pitchee-Android/28d5bc57c3461da79d778c4376b5eb223ba5faae/app/src/main/res/drawable/ic_calendar.xml",
+      "sha256": "29d57720ee03e5d8f1e6f73eb8ec08ddbe5f83ec3d9d58f820577f793d062445"
+    },
+    {
+      "source": "app/src/main/res/drawable/ic_check.xml",
+      "url": "https://raw.githubusercontent.com/Project-Pitchee/Pitchee-Android/28d5bc57c3461da79d778c4376b5eb223ba5faae/app/src/main/res/drawable/ic_check.xml",
+      "sha256": "f6dbcee6cce776db12cadf8e6b5985e939b0734bdbc0b0f963deff111f2cc123"
+    },
+    {
+      "source": "app/src/main/res/drawable/ic_chevron_right.xml",
+      "url": "https://raw.githubusercontent.com/Project-Pitchee/Pitchee-Android/28d5bc57c3461da79d778c4376b5eb223ba5faae/app/src/main/res/drawable/ic_chevron_right.xml",
+      "sha256": "dfc33ff5eb61a70c26ce9fa9d3354946e4561cf62b6b18acc336bfdb67f7f466"
+    },
+    {
+      "source": "app/src/main/res/drawable/ic_close.xml",
+      "url": "https://raw.githubusercontent.com/Project-Pitchee/Pitchee-Android/28d5bc57c3461da79d778c4376b5eb223ba5faae/app/src/main/res/drawable/ic_close.xml",
+      "sha256": "9b0919702a87c0bef06d2804390a0f23dfb150682ca55aa6f3d1d78bc9803c79"
+    },
+    {
+      "source": "app/src/main/res/drawable/ic_dashboard.xml",
+      "url": "https://raw.githubusercontent.com/Project-Pitchee/Pitchee-Android/28d5bc57c3461da79d778c4376b5eb223ba5faae/app/src/main/res/drawable/ic_dashboard.xml",
+      "sha256": "a86c8431c13a08edc437c9ed3947f1285869de3bf54676e330465c09080d00c0"
+    },
+    {
+      "source": "app/src/main/res/drawable/ic_delete.xml",
+      "url": "https://raw.githubusercontent.com/Project-Pitchee/Pitchee-Android/28d5bc57c3461da79d778c4376b5eb223ba5faae/app/src/main/res/drawable/ic_delete.xml",
+      "sha256": "f67207f0632a59b911fffdc2e75b09147e9c3740be0f1d55fc7b8c3b70bd70f3"
+    },
+    {
+      "source": "app/src/main/res/drawable/ic_export.xml",
+      "url": "https://raw.githubusercontent.com/Project-Pitchee/Pitchee-Android/28d5bc57c3461da79d778c4376b5eb223ba5faae/app/src/main/res/drawable/ic_export.xml",
+      "sha256": "c69feca759193bd92e45be8bb693ea35f336c8439ba677965eeb66ec8cb99250"
+    },
+    {
+      "source": "app/src/main/res/drawable/ic_info.xml",
+      "url": "https://raw.githubusercontent.com/Project-Pitchee/Pitchee-Android/28d5bc57c3461da79d778c4376b5eb223ba5faae/app/src/main/res/drawable/ic_info.xml",
+      "sha256": "15edf0e6c6f31c7b1c1327fdf8f53dc19542bbed685529d34d2ce5a45d34150a"
+    },
+    {
+      "source": "app/src/main/res/drawable/ic_language.xml",
+      "url": "https://raw.githubusercontent.com/Project-Pitchee/Pitchee-Android/28d5bc57c3461da79d778c4376b5eb223ba5faae/app/src/main/res/drawable/ic_language.xml",
+      "sha256": "973b1cbb104fe05b1ee000083f0928a9e59e6e0335fb60452caeae94306f9535"
+    },
+    {
+      "source": "app/src/main/res/drawable/ic_mic.xml",
+      "url": "https://raw.githubusercontent.com/Project-Pitchee/Pitchee-Android/28d5bc57c3461da79d778c4376b5eb223ba5faae/app/src/main/res/drawable/ic_mic.xml",
+      "sha256": "990f8833cfe30a099d4b32d3911b44c149a3c438b77a5881b22afa5cdad0b853"
+    },
+    {
+      "source": "app/src/main/res/drawable/ic_model_analysis.xml",
+      "url": "https://raw.githubusercontent.com/Project-Pitchee/Pitchee-Android/28d5bc57c3461da79d778c4376b5eb223ba5faae/app/src/main/res/drawable/ic_model_analysis.xml",
+      "sha256": "23d173dbb44f18c2eeee6b3398e46d7e88cf295c129bd31b5bed7cad56c6dd7c"
+    },
+    {
+      "source": "app/src/main/res/drawable/ic_more.xml",
+      "url": "https://raw.githubusercontent.com/Project-Pitchee/Pitchee-Android/28d5bc57c3461da79d778c4376b5eb223ba5faae/app/src/main/res/drawable/ic_more.xml",
+      "sha256": "970875b2ddaa46c9d5fcd41d819e05934bb7baa24389b920b69b216394907d11"
+    },
+    {
+      "source": "app/src/main/res/drawable/ic_palette.xml",
+      "url": "https://raw.githubusercontent.com/Project-Pitchee/Pitchee-Android/28d5bc57c3461da79d778c4376b5eb223ba5faae/app/src/main/res/drawable/ic_palette.xml",
+      "sha256": "beb73bce4fe50b8b4ccec44ee93aa933269a663b02cc0b669d779411921daeee"
+    },
+    {
+      "source": "app/src/main/res/drawable/ic_pause.xml",
+      "url": "https://raw.githubusercontent.com/Project-Pitchee/Pitchee-Android/28d5bc57c3461da79d778c4376b5eb223ba5faae/app/src/main/res/drawable/ic_pause.xml",
+      "sha256": "e4642b6c66ac76f270b93eb5847aa0729e22a2c416df2282be2ed68d00ed1696"
+    },
+    {
+      "source": "app/src/main/res/drawable/ic_piano.xml",
+      "url": "https://raw.githubusercontent.com/Project-Pitchee/Pitchee-Android/28d5bc57c3461da79d778c4376b5eb223ba5faae/app/src/main/res/drawable/ic_piano.xml",
+      "sha256": "2e950cc5643d7fe95d6759de23fef8f07358e35f3904ce217d97462ce5e59afe"
+    },
+    {
+      "source": "app/src/main/res/drawable/ic_pin.xml",
+      "url": "https://raw.githubusercontent.com/Project-Pitchee/Pitchee-Android/28d5bc57c3461da79d778c4376b5eb223ba5faae/app/src/main/res/drawable/ic_pin.xml",
+      "sha256": "8c2687b13923f6ece30344b18fa29a2fda2f97012b15f14e51a0c135fec53891"
+    },
+    {
+      "source": "app/src/main/res/drawable/ic_pitch_analysis.xml",
+      "url": "https://raw.githubusercontent.com/Project-Pitchee/Pitchee-Android/28d5bc57c3461da79d778c4376b5eb223ba5faae/app/src/main/res/drawable/ic_pitch_analysis.xml",
+      "sha256": "2e2e01ce67072dd5e74c593e0b0180084a31e30c472a380570699db3f7786586"
+    },
+    {
+      "source": "app/src/main/res/drawable/ic_play.xml",
+      "url": "https://raw.githubusercontent.com/Project-Pitchee/Pitchee-Android/28d5bc57c3461da79d778c4376b5eb223ba5faae/app/src/main/res/drawable/ic_play.xml",
+      "sha256": "4f40bcf94a888d27b759c9e5f755a6334cbc436a44f3f8798b8e3045713c816e"
+    },
+    {
+      "source": "app/src/main/res/drawable/ic_rewind.xml",
+      "url": "https://raw.githubusercontent.com/Project-Pitchee/Pitchee-Android/28d5bc57c3461da79d778c4376b5eb223ba5faae/app/src/main/res/drawable/ic_rewind.xml",
+      "sha256": "4f20214883ae4bbaf59301ce6ec30fa1c6281123c801eb2ed2d48e28902d299b"
+    },
+    {
+      "source": "app/src/main/res/drawable/ic_rewind_arrow.xml",
+      "url": "https://raw.githubusercontent.com/Project-Pitchee/Pitchee-Android/28d5bc57c3461da79d778c4376b5eb223ba5faae/app/src/main/res/drawable/ic_rewind_arrow.xml",
+      "sha256": "f09301e8c3f3b65dd209117230a6ae39018b27390d01663843224368fbdcabc6"
+    },
+    {
+      "source": "app/src/main/res/drawable/ic_settings.xml",
+      "url": "https://raw.githubusercontent.com/Project-Pitchee/Pitchee-Android/28d5bc57c3461da79d778c4376b5eb223ba5faae/app/src/main/res/drawable/ic_settings.xml",
+      "sha256": "48c3e6a0c242985264302b88afeaa8049f52db5d57db98dd15d86c13629b2a8e"
+    },
+    {
+      "source": "app/src/main/res/drawable/ic_spectrum.xml",
+      "url": "https://raw.githubusercontent.com/Project-Pitchee/Pitchee-Android/28d5bc57c3461da79d778c4376b5eb223ba5faae/app/src/main/res/drawable/ic_spectrum.xml",
+      "sha256": "9d7af340787df77fb89cdf638f0be9c8026ab70d450f2341bed1807e10015799"
+    },
+    {
+      "source": "app/src/main/res/drawable/ic_system_update.xml",
+      "url": "https://raw.githubusercontent.com/Project-Pitchee/Pitchee-Android/28d5bc57c3461da79d778c4376b5eb223ba5faae/app/src/main/res/drawable/ic_system_update.xml",
+      "sha256": "19a2b55ab6af442c95d5429020d90610b52560d9b951f746d3344d0854c0d4d2"
+    },
+    {
+      "source": "app/src/main/res/drawable/ic_tune.xml",
+      "url": "https://raw.githubusercontent.com/Project-Pitchee/Pitchee-Android/28d5bc57c3461da79d778c4376b5eb223ba5faae/app/src/main/res/drawable/ic_tune.xml",
+      "sha256": "3920ca96b3b20d84f94e8c845edb8c15a03e74c1f39b95b8ec84f44aaecf6dfd"
+    },
+    {
+      "source": "app/src/main/res/drawable/ic_voice_goal.xml",
+      "url": "https://raw.githubusercontent.com/Project-Pitchee/Pitchee-Android/28d5bc57c3461da79d778c4376b5eb223ba5faae/app/src/main/res/drawable/ic_voice_goal.xml",
+      "sha256": "9573b54346e3012cb9e5c245dda0a6ee61240efaa73e76ff79dcc949849adce2"
+    },
+    {
+      "source": "app/src/main/res/drawable/ic_voice_health.xml",
+      "url": "https://raw.githubusercontent.com/Project-Pitchee/Pitchee-Android/28d5bc57c3461da79d778c4376b5eb223ba5faae/app/src/main/res/drawable/ic_voice_health.xml",
+      "sha256": "4cfa5dda93718c21077a1546e40e1c8fb0088a23987059a3d566e08fea037ce8"
+    },
+    {
+      "source": "app/src/main/res/drawable-nodpi/pitchee_logo.png",
+      "url": "https://raw.githubusercontent.com/Project-Pitchee/Pitchee-Android/28d5bc57c3461da79d778c4376b5eb223ba5faae/app/src/main/res/drawable-nodpi/pitchee_logo.png",
+      "sha256": "6da2331844b0bfacdde765d258dec48852c3300c60b2e71eadf4e9e45cf6b716"
+    }
+  ]
+}
