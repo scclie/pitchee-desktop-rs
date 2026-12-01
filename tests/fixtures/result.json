@@ -1,0 +1,22 @@
+{
+  "schema_version": 3,
+  "model_version": "2026-09",
+  "score_profile": "feminization",
+  "audio": {"source_sample_rate": 48000, "source_channels": 1, "input_seconds": 0.15, "analyzed_seconds": 0.15},
+  "vad": {"segment_count": 1, "speech_seconds": 0.15, "silero_segment_count": 1, "discarded_breath_like_count": 0, "trimmed_segment_count": 1, "segments": [{"start_seconds": 0.0, "end_seconds": 0.15, "speech_start_seconds": 0.0, "speech_end_seconds": 0.15}]},
+  "f0": {
+    "window_seconds": 0.05,
+    "mean_hz": null,
+    "standard_deviation_hz": null,
+    "voiced_frame_count": 0,
+    "voiced_window_count": 0,
+    "windows": [
+      {"start_seconds": 0.0, "end_seconds": 0.05, "f0_hz": null},
+      {"start_seconds": 0.05, "end_seconds": 0.1, "f0_hz": null},
+      {"start_seconds": 0.1, "end_seconds": 0.15, "f0_hz": null}
+    ]
+  },
+  "vfp": {"vfp_standard_score": 72.5, "window_count": 1, "window_duration_seconds": 0.15, "windows": [{"start_seconds": 0.0, "end_seconds": 0.15, "vfp_standard_score": 72.5}]},
+  "naturalness": {"score": 80.0, "window_count": 1, "window_duration_seconds": 0.15, "windows": [{"start_seconds": 0.0, "end_seconds": 0.15, "score": 80.0}]},
+  "composite": {"base_score": 75.0, "final_score": 75.0, "cap": null, "rule": "continuous", "limited": false, "boosted": false}
+}

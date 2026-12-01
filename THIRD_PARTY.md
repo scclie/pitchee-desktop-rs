@@ -1,0 +1,85 @@
+# third-party notices
+
+pitchee desktop is licensed GPL-3.0-only (see `LICENSE`).
+
+## gpui
+
+- crate: `gpui` 0.2.2, published on crates.io; Apache-2.0.
+- published crate sha-256:
+  `979b45cfa6ec723b6f42330915a1b3769b930d02b2d505f9697f8ca602bee707`.
+- source: https://github.com/zed-industries/zed.
+- copyright zed industries and contributors. upstream license and notices remain
+  in the original crate source (cargo's registry cache), including `LICENSE-APACHE`.
+- the bootstrap follows this exact crate's `examples/hello_world.rs` and
+  `examples/on_window_close_quit.rs`. this release includes linux platform code
+  in `src/platform/linux`; it does not use a separate `gpui_platform` crate.
+- the crate's `.cargo_vcs_info.json` identifies zed revision
+  `69e2130295c2649963eb639fc70b4f2ee8ea1624` with `dirty: true`; the published
+  archive and its registry checksum, not a purported clean git revision, are
+  the authoritative source pin.
+- `Cargo.lock` records exact transitive versions, registry sources and checksums.
+  their individual licenses/notices remain in their upstream source packages;
+  this document is not a substitute for collecting them when distributing a
+  binary or source bundle.
+
+## libc compatibility constraint
+
+`libc` 0.2.186 (MIT OR Apache-2.0), https://github.com/rust-lang/libc, is
+explicitly constrained because gpui's transitive `xattr` 0.2.3 still references
+linux's removed `ENOATTR` alias. this release retains the alias while meeting
+the resolved `rustix` minimum version. the lockfile also captures the compatible
+`mio` resolution. no libc api is used directly by the application.
+
+## native development dependencies
+
+the pinned nixpkgs revision in `flake.lock` supplies rust/cargo, pkg-config,
+fontconfig/freetype (fonts), libxkbcommon (keyboard), wayland and libxcb (window
+systems), and the vulkan loader (gpui's blade renderer). the running nixos
+system supplies its graphics driver and installed fonts. alsa is not used by
+this foundation: no audio or microphone dependency is enabled. it belongs in
+the later capture task, not this window-only shell.
+
+## pitchee core and offline models
+
+- source: https://github.com/Project-Pitchee/Core, version 0.5.0, full revision
+  `cbee33f53f9730171d191dc377b4db03cec94071`.
+- fixed archive url and unpacked sha-256 are in `nix/core.nix` (no git fetch).
+  archive byte sha-256:
+  `14e8795331636b91711095a1bd1da80248d74f7c743cf5cb05af9e0f7216d2d9`.
+- core and project-trained models: GPL-3.0-only. core's original `LICENSE` is
+  installed at `share/pitchee/LICENSE`, its unmodified readme (including upstream
+  model attributions and license table) at `share/doc/pitchee-core/README.md`.
+- swiftf0 model/algorithm: MIT, copyright (c) 2025 lars nieradzik.
+  original full notice is installed as `share/pitchee/models/SWIFT_F0_LICENSE`.
+- per core's original readme: silero vad is MIT; speechbrain (ecapa frontend and
+  pretrained speaker encoder) is Apache-2.0. their original model bytes remain
+  unchanged. `nix/models.sha256` records all six onnx model hashes, independently
+  checked against core's bundled `manifest.json`; these are actual weights,
+  not git lfs pointer text. no model is downloaded at application runtime.
+- `nix/core-shared-tests.patch` adjusts only private vad unit-test build wiring
+  for shared-library builds; it changes no inference code or exported abi.
+- onnx runtime 1.27.1, MIT, is supplied by the existing pinned nixpkgs input.
+  its package source is `microsoft/onnxruntime` tag `v1.27.1`, fixed recursive
+  hash `sha256-i2u/JnfbJ/srsZY3ATb2YsBBXEhTGhatsr3+9eHVV3M=`. both headers and
+  shared library come from this same derivation. core's readme recommends
+  1.24.2; 1.27.1 was validated here by all upstream ctests, real six-model
+  initialization, and silent-wav rejection, not successful speech inference.
+  this nixpkgs build also links openvino, though core requests cpu sessions.
+  the resulting core runtime closure contains no python interpreter.
+- redistribution still requires collection of complete onnx runtime and
+  transitive native/model notices (including silero and speechbrain). the core
+  archive includes swiftf0's notice but not separate full notices for every
+  referenced model project. do not treat this provenance summary as a complete
+  distribution license bundle; retain original licenses in all source packages.
+
+## rust ffi and test dependencies
+
+- `libloading` 0.8.9, ISC, https://github.com/nagisa/rust_libloading.
+  registry sha-256:
+  `d7c4b02199fee7c5d21a5ae7d8cfa79a6ef5bb2fc834d6e9058e89c825efdc55`.
+- `serde_json` 1.0.154, MIT OR Apache-2.0, is an exact-pinned test-only direct
+  dependency for inspecting actual core json when an explicit speech wav exists.
+  `Cargo.lock` retains its registry checksum and all transitive pins/notices.
+
+no audio capture, microphone access, telemetry, remote inference, or medical
+assessment ui is implemented. the window remains the static task 1 foundation.

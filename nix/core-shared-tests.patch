@@ -1,0 +1,18 @@
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -265,10 +265,13 @@
+     target_link_libraries(pitchee_c_abi_test PRIVATE pitchee_core)
+     add_test(NAME pitchee_c_abi_test COMMAND pitchee_c_abi_test)
+ 
+-    add_executable(pitchee_vad_gate_test tests/vad_gate_test.cpp)
+-    target_link_libraries(pitchee_vad_gate_test PRIVATE pitchee_core)
+-    target_include_directories(pitchee_vad_gate_test PRIVATE src)
++    # test private code directly, like the HNR tests; shared builds hide it.
++    # the light VAD backend used here doesn't need ORT.
++    add_executable(pitchee_vad_gate_test tests/vad_gate_test.cpp
++        src/vad.cpp src/model_runtime.cpp)
++    target_compile_features(pitchee_vad_gate_test PRIVATE cxx_std_17)
++    target_include_directories(pitchee_vad_gate_test PRIVATE src include)
+     add_test(NAME pitchee_vad_gate_test COMMAND pitchee_vad_gate_test)
+ endif()
+ 
