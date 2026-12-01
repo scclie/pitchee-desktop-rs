@@ -8,7 +8,6 @@
       system = "x86_64-linux";
       pkgs = import nixpkgs { inherit system; };
       core = pkgs.callPackage ./nix/core.nix { };
-      # GPUI 0.2.2 needs these for font-kit, xkbcommon, Wayland and Blade's Vulkan backend.
       libraries = with pkgs; [
         fontconfig
         freetype

@@ -1,7 +1,7 @@
-//! bindings to Core cbee33f's `include/pitchee/pitchee.h` and `common.h`.
+//! bindings to Core cbee33f's `include/pitchee/pitchee.h` and `common.h`
 //!
 //! create and use each analyzer on the same worker thread. only load trusted
-//! libraries: dynamic loading runs native code; it isn't a sandbox.
+//! libraries: dynamic loading executes native code in this process
 use libloading::Library;
 use std::{
     error::Error,
@@ -26,7 +26,7 @@ type Create = unsafe extern "C" fn(
     usize,
 ) -> i32;
 type Destroy = unsafe extern "C" fn(*mut c_void);
-// the progress pointer stays opaque because we always pass None for the callback.
+// the progress pointer stays opaque because we always pass None for the callback
 type ProgressCallback = Option<unsafe extern "C" fn(*const c_void, *mut c_void)>;
 type AnalyzeWav = unsafe extern "C" fn(
     *mut c_void,
@@ -77,7 +77,7 @@ impl fmt::Display for CoreError {
 
 impl Error for CoreError {}
 
-/// owns the native analyzer and its library; neither Send nor Sync on purpose.
+/// owns the native analyzer and its library, with each analyzer confined to one thread
 ///
 /// ```compile_fail
 /// use pitchee_desktop::core::Analyzer;
@@ -95,27 +95,26 @@ pub struct Analyzer {
     analyze: AnalyzeWav,
     free: StringFree,
     _thread_confined: PhantomData<Rc<()>>,
-    // keep this alive until Drop destroys the handle; function pointers never escape.
+    // keep this alive until Drop destroys the handle, and never let function pointers escape
     _library: Library,
 }
 
 impl Analyzer {
-    /// loads the library named by `PITCHEE_CORE_LIBRARY`, usually set by the Nix wrapper.
+    /// loads the library named by `PITCHEE_CORE_LIBRARY`, usually set by the Nix wrapper
     pub fn new(models: &Path) -> Result<Self, CoreError> {
         let library =
             std::env::var_os("PITCHEE_CORE_LIBRARY").ok_or(CoreError::MissingLibraryPath)?;
         Self::with_library_path(Path::new(&library), models)
     }
 
-    /// takes a path instead of `PITCHEE_CORE_LIBRARY`; nothing gets downloaded.
-    /// the caller must choose a trusted build with the pinned ABI.
+    /// the caller must choose a trusted build with the pinned ABI
     pub fn with_library_path(library: &Path, models: &Path) -> Result<Self, CoreError> {
-        // reject interior NULs in either Unix path before dlopen can run native code.
+        // reject interior NULs in either Unix path before dlopen can run native code
         let _library_path = path_string(library)?;
         let models = path_string(models)?;
-        // SAFETY: the configured trusted library implements the pinned C ABI.
-        // All four signatures were transcribed from its headers. Copied function
-        // pointers stay private and are used only while this library is alive.
+        // SAFETY: the configured trusted library implements the pinned C ABI
+        // all four signatures match its headers, and copied function pointers
+        // stay private and are used only while this library is alive
         let (library, create, destroy, analyze, free) = unsafe {
             let library = Library::new(library).map_err(CoreError::Library)?;
             let create = *library
@@ -135,7 +134,7 @@ impl Analyzer {
         let mut handle = ptr::null_mut();
         let mut error = [0; 4096];
         // SAFETY: input CString, output pointer and bounded writable error buffer
-        // live through the synchronous call. Core owns the returned allocation.
+        // live through the synchronous call. Core owns the returned allocation
         let status = unsafe {
             create(
                 models.as_ptr(),
@@ -151,9 +150,9 @@ impl Analyzer {
         };
         if status != 0 {
             // pinned Core leaves handle null on failure, but don't leak if a
-            // library hands back an owned handle alongside an error anyway.
+            // library hands back an owned handle alongside an error anyway
             if !handle.is_null() {
-                // SAFETY: non-null output is owned and library is still live.
+                // SAFETY: non-null output is owned and library is still live
                 unsafe { destroy(handle) };
             }
             return Err(status_error("initialization", status, &error));
@@ -173,8 +172,8 @@ impl Analyzer {
         let path = path_string(path)?;
         let mut json = ptr::null_mut();
         let mut error = [0; 4096];
-        // SAFETY: unique access to the live analyzer. All buffers outlive this
-        // synchronous call; profile 0 is feminization; no callback/user data.
+        // SAFETY: unique access to the live analyzer. all buffers outlive this
+        // synchronous call, with profile 0 for feminization and no callback/user data
         let status = unsafe {
             (self.analyze)(
                 self.handle.as_ptr(),
@@ -187,15 +186,15 @@ impl Analyzer {
                 error.len(),
             )
         };
-        // set up cleanup before checking status: an error can still return memory.
-        // Core's allocator must free it, even on invalid UTF-8 or an early return.
+        // set up cleanup before checking status: an error can still return memory
+        // Core's allocator must free it, even on invalid UTF-8 or an early return
         let guard = NonNull::new(json).map(|ptr| JsonGuard { ptr, owner: self });
         if status != 0 {
             return Err(status_error("WAV analysis", status, &error));
         }
         let guard = guard.ok_or(CoreError::UnexpectedNull("WAV analysis"))?;
         // SAFETY: successful Core output is a NUL-terminated string, borrowed
-        // only until guard drops. Rust copies it and never frees Core memory.
+        // only until guard drops. Rust copies it and never frees Core memory
         let text = unsafe { CStr::from_ptr(guard.ptr.as_ptr()) };
         Ok(text.to_str().map_err(CoreError::InvalidUtf8)?.to_owned())
     }
@@ -203,7 +202,7 @@ impl Analyzer {
 
 impl Drop for Analyzer {
     fn drop(&mut self) {
-        // SAFETY: unique owned handle, destroyed exactly once before library.
+        // SAFETY: unique owned handle, destroyed exactly once before library
         unsafe { (self.destroy)(self.handle.as_ptr()) };
     }
 }
@@ -215,7 +214,7 @@ struct JsonGuard<'a> {
 
 impl Drop for JsonGuard<'_> {
     fn drop(&mut self) {
-        // SAFETY: unique Core string, and owner keeps the allocator code loaded.
+        // SAFETY: unique Core string, and owner keeps the allocator code loaded
         unsafe { (self.owner.free)(self.ptr.as_ptr()) };
     }
 }
@@ -225,7 +224,7 @@ fn path_string(path: &Path) -> Result<CString, CoreError> {
 }
 
 fn status_error(operation: &'static str, code: i32, buffer: &[c_char]) -> CoreError {
-    // stay inside the buffer even if Core forgot the NUL terminator.
+    // stay inside the buffer even if Core forgot the NUL terminator
     let bytes: Vec<u8> = buffer
         .iter()
         .take_while(|&&byte| byte != 0)

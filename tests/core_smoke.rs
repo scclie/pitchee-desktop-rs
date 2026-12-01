@@ -53,7 +53,6 @@ fn missing_wav_returns_error_and_analyzer_remains_usable() {
 
 #[test]
 fn silent_float32_wav_is_no_speech_not_a_successful_score() {
-    // silence checks the error path; it says nothing about speech inference.
     let root = if Path::new("/tmp/opencode").is_dir() {
         PathBuf::from("/tmp/opencode")
     } else {

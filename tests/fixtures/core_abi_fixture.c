@@ -1,5 +1,4 @@
-/* this fakes malformed C ABI responses; it doesn't run inference.
- * signatures match Core cbee33f's pitchee.h; counters catch ownership mistakes. */
+/* signatures match Core cbee33f's pitchee.h, and counters catch ownership mistakes */
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -38,7 +37,7 @@ pitchee_status_t pitchee_analyze_wav_file(pitchee_analyzer_t *analyzer, const ch
     }
     *json = strdup("{\"fixture\":true}");
     if (!strcmp(path, "error-json")) {
-        /* leave out the NUL so the test catches reads past the buffer. */
+        /* leave out the NUL so the test catches reads past the buffer */
         memset(error, 'x', capacity);
         return 7;
     }

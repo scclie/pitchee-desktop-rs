@@ -7,8 +7,8 @@
 -    add_executable(pitchee_vad_gate_test tests/vad_gate_test.cpp)
 -    target_link_libraries(pitchee_vad_gate_test PRIVATE pitchee_core)
 -    target_include_directories(pitchee_vad_gate_test PRIVATE src)
-+    # test private code directly, like the HNR tests; shared builds hide it.
-+    # the light VAD backend used here doesn't need ORT.
++    # shared builds hide the private VAD symbols, so this test compiles their sources
++    # the light VAD backend used here doesn't need ORT
 +    add_executable(pitchee_vad_gate_test tests/vad_gate_test.cpp
 +        src/vad.cpp src/model_runtime.cpp)
 +    target_compile_features(pitchee_vad_gate_test PRIVATE cxx_std_17)

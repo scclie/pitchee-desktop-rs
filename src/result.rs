@@ -1,4 +1,4 @@
-//! just the schema-3 fields the desktop uses; extra Core fields are fine.
+//! schema-3 parsing tolerates extra Core fields
 use serde_json::Value;
 use std::{error::Error, fmt};
 

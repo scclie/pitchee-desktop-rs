@@ -1,5 +1,5 @@
-//! the native Core boundary and result/workflow models, without the desktop UI.
 pub mod core;
+pub mod recording;
 pub mod result;
 pub mod state;
 pub mod ui {

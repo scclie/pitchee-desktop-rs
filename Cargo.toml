@@ -7,11 +7,13 @@ publish = false
 
 [dependencies]
 gpui = { version = "=0.2.2", default-features = false, features = ["font-kit", "wayland", "x11"] }
-# pin libc because GPUI's zed-async-tar -> xattr 0.2 still needs ENOATTR.
-# newer libc dropped the alias; 0.2.186 keeps it and also satisfies rustix.
+# pin libc because GPUI's zed-async-tar -> xattr 0.2 still needs ENOATTR
+# newer libc dropped the alias, while 0.2.186 keeps it and also satisfies rustix
 libc = "=0.2.186"
 libloading = "=0.8.9"
 serde_json = "=1.0.154"
+hound = "=3.5.1"
+tempfile = "=3.27.0"
 
 [profile.dev]
 debug = 0

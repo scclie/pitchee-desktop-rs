@@ -1,4 +1,3 @@
-//! checks malformed responses and ownership, not whether speech inference works.
 use libloading::Library;
 use pitchee_desktop::core::{Analyzer, CoreError};
 use std::{
@@ -53,7 +52,7 @@ fn malformed_abi_responses_preserve_ownership_and_return_errors() {
         Err(CoreError::Library(_))
     ));
 
-    // SAFETY: this test just compiled this exact fixture and owns its lifetime.
+    // SAFETY: this test compiled this exact fixture and owns its lifetime
     let library = unsafe { Library::new(&library_path) }.unwrap();
     let destroyed =
         unsafe { library.get::<unsafe extern "C" fn() -> i32>(b"fixture_destroyed\0") }.unwrap();

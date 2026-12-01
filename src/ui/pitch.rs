@@ -1,9 +1,9 @@
-//! recorded pitch in (seconds, Hz); no GPUI or pixel coordinates here.
 use crate::result::PitchWindow;
 
-/// returns one midpoint per voiced window; nulls and time gaps break the line.
-/// windows must be ordered and non-overlapping, as checked by `AnalysisResult::parse`.
-/// keeps single-point segments so the renderer can draw them as dots.
+/// returns one (seconds, Hz) midpoint per voiced window
+/// nulls and time gaps break the line
+/// windows must be ordered and non-overlapping, as checked by `AnalysisResult::parse`
+/// keeps single-point segments so the renderer can draw them as dots
 pub fn segments(windows: &[PitchWindow]) -> Vec<Vec<(f64, f64)>> {
     let mut segments = Vec::new();
     let mut current = Vec::new();

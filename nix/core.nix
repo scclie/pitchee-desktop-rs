@@ -4,7 +4,6 @@ stdenv.mkDerivation {
   pname = "pitchee-core";
   version = "0.5.0-cbee33f";
 
-  # this archive has the actual ONNX weights, not Git LFS pointers.
   src = fetchzip {
     url = "https://codeload.github.com/Project-Pitchee/Core/tar.gz/cbee33f53f9730171d191dc377b4db03cec94071";
     extension = "tar.gz";
@@ -24,7 +23,7 @@ stdenv.mkDerivation {
     "-DPITCHEE_ORT_LIBRARY=${lib.getLib onnxruntime}/lib/libonnxruntime.so"
   ];
 
-  # without ORT, upstream silently builds a library that can't run inference.
+  # without ORT, upstream silently builds a library that can't run inference
   postConfigure = ''
     grep -q 'PITCHEE_ENABLE_ORT=1' CMakeFiles/pitchee_core.dir/flags.make
   '';
@@ -34,8 +33,7 @@ stdenv.mkDerivation {
     runHook preCheck
     set -o pipefail
     ctest --verbose --output-on-failure | tee ctest.log
-    # upstream's model test reports success even if initialization failed.
-    # catch that hidden skip rather than shipping a broken package.
+    # upstream's model test reports success even if initialization failed
     if grep -qi 'skipped' ctest.log; then
       echo "Unexpected upstream model-test skip" >&2
       exit 1
@@ -44,7 +42,7 @@ stdenv.mkDerivation {
   '';
 
   postInstall = ''
-    # leave out the unused NCNN weights; keep the manifest and original notices.
+    # leave out the unused NCNN weights and keep the manifest and original notices
     rm "$out"/share/pitchee/models/*.ncnn.*
     mkdir -p "$out/share/doc/pitchee-core"
     cp ../README.md ../docs/ECAPA_FP16_VALIDATION.md "$out/share/doc/pitchee-core/"

@@ -28,7 +28,8 @@ pitchee desktop is licensed GPL-3.0-only (see `LICENSE`).
 explicitly constrained because gpui's transitive `xattr` 0.2.3 still references
 linux's removed `ENOATTR` alias. this release retains the alias while meeting
 the resolved `rustix` minimum version. the lockfile also captures the compatible
-`mio` resolution. no libc api is used directly by the application.
+`mio` resolution. recording persistence uses `close` directly to report a file
+close error before replacing retained audio
 
 ## native development dependencies
 
@@ -80,6 +81,16 @@ the later capture task, not this window-only shell.
 - `serde_json` 1.0.154, MIT OR Apache-2.0, is an exact-pinned test-only direct
   dependency for inspecting actual core json when an explicit speech wav exists.
   `Cargo.lock` retains its registry checksum and all transitive pins/notices.
+
+## local wav persistence
+
+- `hound` 3.5.1, Apache-2.0, https://github.com/ruuda/hound, writes IEEE Float32
+  wav files without changing native sample rates or channel counts
+- `tempfile` 3.27.0, MIT OR Apache-2.0, https://github.com/Stebalien/tempfile,
+  provides uniquely created private scratch files and cleanup on failed saves
+  this version was already present transitively and is now an exact-pinned direct
+  dependency. `Cargo.lock` retains both crates' registry checksums, and upstream
+  license files remain in their crate sources
 
 no audio capture, microphone access, telemetry, remote inference, or medical
 assessment ui is implemented. the window remains the static task 1 foundation.

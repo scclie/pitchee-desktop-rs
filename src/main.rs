@@ -23,7 +23,6 @@ impl Render for PitcheeDesktop {
 }
 
 fn main() {
-    // the published GPUI 0.2.2 uses this API, not the gpui_platform API on Zed main.
     Application::new().run(|cx: &mut App| {
         cx.on_window_closed(|cx| {
             if cx.windows().is_empty() {
@@ -44,7 +43,7 @@ fn main() {
             },
             |window, cx| {
                 // the 0.2.2 Wayland backend ignores the initial TitlebarOptions
-                // title, so the native toplevel needs it set separately.
+                // title, so the native toplevel needs it set separately
                 window.set_window_title("Pitchee Desktop");
                 cx.new(|_| PitcheeDesktop)
             },

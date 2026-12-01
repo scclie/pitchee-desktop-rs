@@ -1,4 +1,3 @@
-//! workflow transitions only; callers handle audio capture and Core execution.
 use crate::result::AnalysisResult;
 use std::{error::Error, fmt, path::PathBuf};
 
@@ -33,7 +32,6 @@ impl fmt::Display for TransitionError {
 impl Error for TransitionError {}
 
 impl AppState {
-    /// starts capture unless recording or analysis is already running.
     pub fn start_recording(&mut self) -> Result<(), TransitionError> {
         if matches!(self, Self::Recording | Self::Analyzing { .. }) {
             return Err(TransitionError);
@@ -42,7 +40,7 @@ impl AppState {
         Ok(())
     }
 
-    /// call only after capture has finished writing the WAV at this path.
+    /// call only after capture has finished writing the WAV at this path
     pub fn stop_recording(&mut self, recording_path: PathBuf) -> Result<(), TransitionError> {
         if !matches!(self, Self::Recording) {
             return Err(TransitionError);
