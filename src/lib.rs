@@ -1,5 +1,6 @@
 pub mod audio;
 pub mod core;
+pub mod design;
 pub mod recording;
 pub mod result;
 pub mod state;

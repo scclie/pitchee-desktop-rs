@@ -104,3 +104,20 @@ existing audio services, the development shell does not change those services
   the window does not call the capture backend yet
 
 no telemetry, remote inference, or medical assessment ui is implemented
+
+## pitchee android design tokens
+
+- source: https://github.com/Project-Pitchee/Pitchee-Android at full revision
+  `28d5bc57c3461da79d778c4376b5eb223ba5faae`
+- license: GPL-3.0-only per upstream README, GNU General Public License,
+  Version 3 in upstream `LICENSE`
+  https://github.com/Project-Pitchee/Pitchee-Android/blob/28d5bc57c3461da79d778c4376b5eb223ba5faae/LICENSE
+  original legal notices remain in the upstream source and license
+- `src/design` ports literal palette seeds, PitcheeColorTokens, typography,
+  shape radii and shell/title/piano dimensions from `PitcheeThemes.kt`,
+  `PitcheeTheme.kt`, `PitcheeApp.kt`, `ScreenTitle.kt` and `PianoKeysScreen.kt`
+- `tests/fixtures/android_design_tokens.json` records the full pinned URLs,
+  per-file SHA-256 and independently source-extracted values
+  tests use this self-contained fixture without depending on ignored docs
+- `themeColorScheme` uses Compose color-space interpolation
+  derived color roles, active theme application and rendering are outside this port

@@ -1,24 +1,13 @@
 use gpui::{
-    App, Application, Bounds, Context, IntoElement, Render, TitlebarOptions, Window, WindowBounds,
-    WindowOptions, div, prelude::*, px, rgb, size,
+    App, AppContext, Application, Bounds, Context, IntoElement, ParentElement, Render,
+    TitlebarOptions, Window, WindowBounds, WindowOptions, div, px, size,
 };
 
 struct PitcheeDesktop;
 
 impl Render for PitcheeDesktop {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .flex()
-            .flex_col()
-            .size_full()
-            .justify_center()
-            .items_center()
-            .gap_3()
-            .bg(rgb(0x20242b))
-            .text_color(rgb(0xf1f3f5))
-            .text_xl()
-            .child("Pitchee Desktop — MVP foundation")
-            .child("Score profile: feminization")
+        div().child("Pitchee Desktop")
     }
 }
 
@@ -42,7 +31,7 @@ fn main() {
                 ..Default::default()
             },
             |window, cx| {
-                // the 0.2.2 Wayland backend ignores the initial TitlebarOptions
+                // the 0.2.2 wayland backend ignores the initial TitlebarOptions
                 // title, so the native toplevel needs it set separately
                 window.set_window_title("Pitchee Desktop");
                 cx.new(|_| PitcheeDesktop)

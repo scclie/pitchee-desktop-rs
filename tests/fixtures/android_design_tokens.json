@@ -1,0 +1,83 @@
+{
+  "provenance": {
+    "repository": "https://github.com/Project-Pitchee/Pitchee-Android",
+    "revision": "28d5bc57c3461da79d778c4376b5eb223ba5faae",
+    "sources": [
+      {"path":"app/src/main/java/io/rovly/pitchee/ui/theme/PitcheeThemes.kt","url":"https://github.com/Project-Pitchee/Pitchee-Android/blob/28d5bc57c3461da79d778c4376b5eb223ba5faae/app/src/main/java/io/rovly/pitchee/ui/theme/PitcheeThemes.kt","sha256":"31d6cf2c56d9d7ba3749a8d1a282136e7d24c69dae204f999bfbec072bf43909"},
+      {"path":"app/src/main/java/io/rovly/pitchee/ui/theme/PitcheeTheme.kt","url":"https://github.com/Project-Pitchee/Pitchee-Android/blob/28d5bc57c3461da79d778c4376b5eb223ba5faae/app/src/main/java/io/rovly/pitchee/ui/theme/PitcheeTheme.kt","sha256":"9eac41cebff648abb5ba586f3a19d8a126330dc30cbf111c1e95afd7c87125c9"},
+      {"path":"app/src/main/java/io/rovly/pitchee/ui/PitcheeApp.kt","url":"https://github.com/Project-Pitchee/Pitchee-Android/blob/28d5bc57c3461da79d778c4376b5eb223ba5faae/app/src/main/java/io/rovly/pitchee/ui/PitcheeApp.kt","sha256":"6889213b74d6c2ee32adf1271da1084958b327cedc66479f4dcaa4907767a010"},
+      {"path":"app/src/main/java/io/rovly/pitchee/ui/common/ScreenTitle.kt","url":"https://github.com/Project-Pitchee/Pitchee-Android/blob/28d5bc57c3461da79d778c4376b5eb223ba5faae/app/src/main/java/io/rovly/pitchee/ui/common/ScreenTitle.kt","sha256":"5a87f36c4fe15921178868d1507a9fdbbf9121fde3a085cf6e555646d9039aa8"},
+      {"path":"app/src/main/java/io/rovly/pitchee/feature/piano/PianoKeysScreen.kt","url":"https://github.com/Project-Pitchee/Pitchee-Android/blob/28d5bc57c3461da79d778c4376b5eb223ba5faae/app/src/main/java/io/rovly/pitchee/feature/piano/PianoKeysScreen.kt","sha256":"d7b659086fb5334934c98a23f311cf09c3680352f1623e4d182487decf468586"}
+    ]
+  },
+  "default_palette": "coral",
+  "palettes": [
+    {"name":"CORAL","storage_id":"coral","colors":{"lightPrimary":"FFD96A3E","darkPrimary":"FFFFB59A","lightSecondary":"FF3F6C68","darkSecondary":"FFA5CCC7","lightTertiary":"FF745B18","darkTertiary":"FFE3C56D","lightBackground":"FFFFF8F5","darkBackground":"FF1B120F"}},
+    {"name":"ROSE","storage_id":"rose","colors":{"lightPrimary":"FFA63D64","darkPrimary":"FFFFABC7","lightSecondary":"FF7B5365","darkSecondary":"FFD9B8C4","lightTertiary":"FF7A5A16","darkTertiary":"FFE6C36C","lightBackground":"FFFFF7F9","darkBackground":"FF1E1116"}},
+    {"name":"OCEAN","storage_id":"ocean","colors":{"lightPrimary":"FF006A6A","darkPrimary":"FF72D8D2","lightSecondary":"FF3E6374","darkSecondary":"FFA3CBDD","lightTertiary":"FF5D5D00","darkTertiary":"FFD8C94A","lightBackground":"FFF5FAFC","darkBackground":"FF0E171A"}},
+    {"name":"FOREST","storage_id":"forest","colors":{"lightPrimary":"FF3D6B35","darkPrimary":"FFA5D39B","lightSecondary":"FF4B6355","darkSecondary":"FFA7CBB8","lightTertiary":"FF735C0F","darkTertiary":"FFE2C66D","lightBackground":"FFF7FAF5","darkBackground":"FF111A12"}},
+    {"name":"INDIGO","storage_id":"indigo","colors":{"lightPrimary":"FF4A5AAE","darkPrimary":"FFB8C3FF","lightSecondary":"FF675A81","darkSecondary":"FFD3BCE8","lightTertiary":"FF006A6A","darkTertiary":"FF76D5D1","lightBackground":"FFF8F8FF","darkBackground":"FF13131A"}},
+    {"name":"AMBER","storage_id":"amber","colors":{"lightPrimary":"FF805500","darkPrimary":"FFF7BD5D","lightSecondary":"FF735A2E","darkSecondary":"FFDBC48E","lightTertiary":"FF4E6162","darkTertiary":"FFA6CBCB","lightBackground":"FFFDF9F4","darkBackground":"FF1D1610"}}
+  ],
+  "semantic_colors": {
+    "Feminine":"FFFFB6C1", "FeminineContent":"FF3A1F2A", "Masculine":"FF6495ED", "MasculineContent":"FF102443", "SpectrumPink":"FFE75480",
+    "Success":"FF1F6F43", "SuccessContainer":"FFD9EBDD", "SuccessContainerDark":"FF133D29", "SuccessContentDark":"FFB8E6C6",
+    "Danger":"FF8E1B2E", "DangerContainer":"FFF4D8DD", "DangerContainerDark":"FF5A1723", "DangerContentDark":"FFFFD6DC",
+    "Warning":"FFF08C32", "Info":"FF3B82F6", "InsightTeal":"FF25A6A0", "InsightPurple":"FF8B6FD6", "InsightGreen":"FF2F8F5B", "InsightRed":"FFC34A4A", "InsightAmber":"FFC98A3C",
+    "SpectrumBackground":"FF111827", "SpectrumBlue":"FF2357D8", "SpectrumCyan":"FF19B9C8", "SpectrumHigh":"FFFFD9A0", "SpectrumAxis":"FFB9C2D0",
+    "DarkToolbarBackground":"FF332724", "DarkToolbarContent":"FFF1DFD8", "DarkToolbarCollapsedBackground":"FFFFB59A", "DarkToolbarCollapsedContent":"FF5A1B00",
+    "PlayerBackgroundLight":"FFE4F0FF", "PlayerBackgroundDark":"FF172A46", "PlayerContentLight":"FF16345C", "PlayerContentDark":"FFEAF3FF", "PlayerAccentLight":"FF3B82F6", "PlayerAccentDark":"FF7DB3FF", "PlayerSurfaceDark":"FF253247",
+    "WaveformLight":"FFD6E6FF", "WaveformDark":"FF20344F", "WaveformMuted":"FF8C98AA", "WaveformMutedSoft":"FF7C8799", "NeutralScore":"FF9CA3AF",
+    "ScoreLow":"FFD55362", "ScoreLowMid":"FFE47A36", "ScoreMid":"FFD9B53D", "ScoreHighMid":"FF57A773", "ScoreHigh":"FF168C80",
+    "QuadrantEunuch":"FF7B1F2D", "QuadrantMale":"FF244B9B", "QuadrantFemale":"FF9B2353", "QuadrantNeutralFeminine":"FF146B66"
+  },
+  "typography": {
+    "displayLarge":{"fontWeight":400,"fontSize":57,"lineHeight":64,"letterSpacing":-0.25},
+    "displayMedium":{"fontWeight":400,"fontSize":45,"lineHeight":52,"letterSpacing":0},
+    "displaySmall":{"fontWeight":400,"fontSize":36,"lineHeight":44,"letterSpacing":0},
+    "headlineLarge":{"fontWeight":400,"fontSize":32,"lineHeight":40,"letterSpacing":0},
+    "headlineMedium":{"fontWeight":400,"fontSize":28,"lineHeight":36,"letterSpacing":0},
+    "headlineSmall":{"fontWeight":400,"fontSize":24,"lineHeight":32,"letterSpacing":0},
+    "titleLarge":{"fontWeight":400,"fontSize":22,"lineHeight":28,"letterSpacing":0},
+    "titleMedium":{"fontWeight":500,"fontSize":16,"lineHeight":24,"letterSpacing":0.15},
+    "titleSmall":{"fontWeight":500,"fontSize":14,"lineHeight":20,"letterSpacing":0.1},
+    "bodyLarge":{"fontWeight":400,"fontSize":16,"lineHeight":24,"letterSpacing":0.5},
+    "bodyMedium":{"fontWeight":400,"fontSize":14,"lineHeight":20,"letterSpacing":0.25},
+    "bodySmall":{"fontWeight":400,"fontSize":12,"lineHeight":16,"letterSpacing":0.4},
+    "labelLarge":{"fontWeight":500,"fontSize":14,"lineHeight":20,"letterSpacing":0.1},
+    "labelMedium":{"fontWeight":500,"fontSize":12,"lineHeight":16,"letterSpacing":0.5},
+    "labelSmall":{"fontWeight":500,"fontSize":11,"lineHeight":16,"letterSpacing":0.5}
+  },
+  "metric_variants": {
+    "metricHero":{"base":"displayMedium","overrides":{"fontSize":44,"lineHeight":46,"fontWeight":700}},
+    "metricLarge":{"base":"headlineMedium","overrides":{"fontSize":30,"lineHeight":34,"fontWeight":700}},
+    "metricMedium":{"base":"headlineSmall","overrides":{"fontSize":28,"lineHeight":30,"fontWeight":700}}
+  },
+  "shapes": {"extraSmall":4,"small":8,"medium":12,"large":16,"extraLarge":28,"CardRadius":16,"PlayerCollapsedRadius":26,"PlayerExpandedRadius":16},
+  "layout": {
+    "max_content_width":{"dp":1040,"source":"app/src/main/java/io/rovly/pitchee/ui/PitcheeApp.kt","line":106,"expression":"MAX_CONTENT_WIDTH = 1040.dp"},
+    "navigation_rail_min_width":{"dp":600,"source":"app/src/main/java/io/rovly/pitchee/ui/PitcheeApp.kt","line":403,"expression":"maxWidth >= 600.dp"},
+    "navigation_bar_tonal_elevation":{"dp":0,"source":"app/src/main/java/io/rovly/pitchee/ui/PitcheeApp.kt","line":458,"expression":"tonalElevation = 0.dp"},
+    "screen_column_horizontal_padding":{"dp":20,"source":"app/src/main/java/io/rovly/pitchee/ui/PitcheeApp.kt","line":804,"expression":"horizontal = 20.dp"},
+    "screen_column_vertical_padding":{"dp":24,"source":"app/src/main/java/io/rovly/pitchee/ui/PitcheeApp.kt","line":804,"expression":"vertical = 24.dp"},
+    "title_icon_button_size":{"dp":48,"source":"app/src/main/java/io/rovly/pitchee/ui/common/ScreenTitle.kt","line":60,"expression":"size(48.dp)"},
+    "title_icon_button_padding":{"dp":7,"source":"app/src/main/java/io/rovly/pitchee/ui/common/ScreenTitle.kt","line":66,"expression":"padding(7.dp)"},
+    "title_subtitle_start_with_back":{"dp":60,"source":"app/src/main/java/io/rovly/pitchee/ui/common/ScreenTitle.kt","line":91,"expression":"60.dp"},
+    "title_subtitle_start_without_back":{"dp":0,"source":"app/src/main/java/io/rovly/pitchee/ui/common/ScreenTitle.kt","line":91,"expression":"else 0.dp"},
+    "title_han_offset_y":{"dp":-1,"source":"app/src/main/java/io/rovly/pitchee/ui/common/ScreenTitle.kt","line":93,"expression":"(-1).dp"},
+    "title_default_offset_y":{"dp":0,"source":"app/src/main/java/io/rovly/pitchee/ui/common/ScreenTitle.kt","line":95,"expression":"0.dp"},
+    "title_back_gap":{"dp":12,"source":"app/src/main/java/io/rovly/pitchee/ui/common/ScreenTitle.kt","line":107,"expression":"width(12.dp)"},
+    "title_trailing_gap":{"dp":12,"source":"app/src/main/java/io/rovly/pitchee/ui/common/ScreenTitle.kt","line":119,"expression":"width(12.dp)"},
+    "title_subtitle_top_padding":{"dp":2,"source":"app/src/main/java/io/rovly/pitchee/ui/common/ScreenTitle.kt","line":126,"expression":"top = 2.dp"},
+    "piano_grid_min_cell_width":{"dp":132,"source":"app/src/main/java/io/rovly/pitchee/feature/piano/PianoKeysScreen.kt","line":70,"expression":"minSize = 132.dp"},
+    "piano_grid_horizontal_padding":{"dp":20,"source":"app/src/main/java/io/rovly/pitchee/feature/piano/PianoKeysScreen.kt","line":72,"expression":"horizontal = 20.dp"},
+    "piano_grid_vertical_padding":{"dp":24,"source":"app/src/main/java/io/rovly/pitchee/feature/piano/PianoKeysScreen.kt","line":72,"expression":"vertical = 24.dp"},
+    "piano_grid_horizontal_gap":{"dp":12,"source":"app/src/main/java/io/rovly/pitchee/feature/piano/PianoKeysScreen.kt","line":73,"expression":"spacedBy(12.dp)"},
+    "piano_grid_vertical_gap":{"dp":12,"source":"app/src/main/java/io/rovly/pitchee/feature/piano/PianoKeysScreen.kt","line":74,"expression":"spacedBy(12.dp)"},
+    "piano_title_spacer_height":{"dp":8,"source":"app/src/main/java/io/rovly/pitchee/feature/piano/PianoKeysScreen.kt","line":81,"expression":"height(8.dp)"},
+    "piano_key_height":{"dp":88,"source":"app/src/main/java/io/rovly/pitchee/feature/piano/PianoKeysScreen.kt","line":124,"expression":"height(88.dp)"},
+    "piano_key_horizontal_padding":{"dp":16,"source":"app/src/main/java/io/rovly/pitchee/feature/piano/PianoKeysScreen.kt","line":148,"expression":"horizontal = 16.dp"},
+    "piano_key_vertical_padding":{"dp":14,"source":"app/src/main/java/io/rovly/pitchee/feature/piano/PianoKeysScreen.kt","line":148,"expression":"vertical = 14.dp"},
+    "piano_key_label_gap":{"dp":5,"source":"app/src/main/java/io/rovly/pitchee/feature/piano/PianoKeysScreen.kt","line":157,"expression":"height(5.dp)"}
+  }
+}
