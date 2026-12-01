@@ -1,7 +1,7 @@
 use gpui::{
     App, AppContext, Application, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px, size,
 };
-use pitchee_desktop::{assets::EmbeddedAssets, navigation::Destination, ui::shell::Shell};
+use pitchee_desktop_rs::{assets::EmbeddedAssets, navigation::Destination, ui::shell::Shell};
 
 fn main() {
     Application::new()

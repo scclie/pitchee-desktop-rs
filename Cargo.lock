@@ -4082,7 +4082,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "pitchee-desktop"
+name = "pitchee-desktop-rs"
 version = "0.1.0"
 dependencies = [
  "cpal",

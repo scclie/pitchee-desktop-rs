@@ -80,12 +80,12 @@ impl Error for CoreError {}
 /// owns the native analyzer and its library, with each analyzer confined to one thread
 ///
 /// ```compile_fail
-/// use pitchee_desktop::core::Analyzer;
+/// use pitchee_desktop_rs::core::Analyzer;
 /// fn require_send<T: Send>() {}
 /// require_send::<Analyzer>();
 /// ```
 /// ```compile_fail
-/// use pitchee_desktop::core::Analyzer;
+/// use pitchee_desktop_rs::core::Analyzer;
 /// fn require_sync<T: Sync>() {}
 /// require_sync::<Analyzer>();
 /// ```

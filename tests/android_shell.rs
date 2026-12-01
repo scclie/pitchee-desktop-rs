@@ -1,5 +1,5 @@
 use gpui::WindowAppearance;
-use pitchee_desktop::{
+use pitchee_desktop_rs::{
     assets::Icon,
     design::{
         palette::Palette,

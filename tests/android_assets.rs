@@ -1,5 +1,5 @@
 use gpui::{Application, AssetSource, Image, ImageFormat};
-use pitchee_desktop::assets::{EmbeddedAssets, Icon, LOGO_PATH};
+use pitchee_desktop_rs::assets::{EmbeddedAssets, Icon, LOGO_PATH};
 use roxmltree::{Document, Node};
 use serde_json::Value;
 use sha2::{Digest, Sha256};

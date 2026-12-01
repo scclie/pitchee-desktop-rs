@@ -1,5 +1,5 @@
 {
-  description = "Pitchee Desktop GPUI development environment";
+  description = "Pitchee-Desktop-rs unofficial Rust/GPUI port development environment";
 
   inputs.nixpkgs.url = "https://github.com/NixOS/nixpkgs/archive/e713fda5ec9fad59317d86214b1ee646a11896ea.tar.gz";
 

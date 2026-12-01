@@ -1,4 +1,4 @@
-use pitchee_desktop::core::{Analyzer, CoreError};
+use pitchee_desktop_rs::core::{Analyzer, CoreError};
 use std::path::{Path, PathBuf};
 
 fn models() -> PathBuf {

@@ -1,5 +1,6 @@
 [package]
-name = "pitchee-desktop"
+name = "pitchee-desktop-rs"
+description = "unofficial rust desktop port of Pitchee for Linux"
 version = "0.1.0"
 edition = "2024"
 license = "GPL-3.0-only"

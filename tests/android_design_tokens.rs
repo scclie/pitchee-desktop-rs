@@ -1,4 +1,4 @@
-use pitchee_desktop::design::{
+use pitchee_desktop_rs::design::{
     colors::{self, Argb, SEMANTIC_COLORS},
     layout::{LAYOUT_DP, SHAPES_DP},
     palette::Palette,
