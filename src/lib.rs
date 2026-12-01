@@ -2,10 +2,9 @@ pub mod assets;
 pub mod audio;
 pub mod core;
 pub mod design;
+pub mod navigation;
 pub mod recording;
 pub mod result;
 pub mod state;
+pub mod ui;
 pub mod worker;
-pub mod ui {
-    pub mod pitch;
-}

@@ -1,5 +1,21 @@
 # third-party notices
 
+## android navigation shell defaults
+
+- primary destination order, resource associations, layout threshold, content cap and
+  role overrides follow `PitcheeApp.kt` at Android revision
+  `28d5bc57c3461da79d778c4376b5eb223ba5faae`, GPL-3.0-only
+- source https://github.com/Project-Pitchee/Pitchee-Android/tree/28d5bc57c3461da79d778c4376b5eb223ba5faae
+- inherited navigation geometry and placement follow AndroidX Compose Material3
+  `material3-android` 1.4.0 `NavigationBar.kt`, `NavigationRail.kt` and their token files
+  copyright 2021–2024 the android open source project, Apache-2.0
+- source artifact https://dl.google.com/dl/android/maven2/androidx/compose/material3/material3-android/1.4.0/material3-android-1.4.0-sources.jar
+- artifact sha-256 `3e3209422a382566a780e2c1410edd866e4474498098fdbcf942c690ade1ddaa`
+- license https://www.apache.org/licenses/LICENSE-2.0
+- the adapted logical geometry omits Android system bar insets and uses desktop
+  keyboard focus feedback, no Android animation or ripple implementation is copied
+- `tests/fixtures/android_shell.json` records exact source hashes and locations
+
 pitchee desktop is licensed GPL-3.0-only (see `LICENSE`).
 
 ## gpui

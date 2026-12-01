@@ -1,0 +1,35 @@
+{
+  "android_revision": "28d5bc57c3461da79d778c4376b5eb223ba5faae",
+  "android_source": "https://github.com/Project-Pitchee/Pitchee-Android/blob/28d5bc57c3461da79d778c4376b5eb223ba5faae/app/src/main/",
+  "sources": [
+    {"path": "java/io/rovly/pitchee/ui/PitcheeApp.kt", "sha256": "6889213b74d6c2ee32adf1271da1084958b327cedc66479f4dcaa4907767a010", "lines": "106-116,196-207,356-495"},
+    {"path": "res/values-en/strings.xml", "sha256": "2c67bfe8b99fc2f191561626b37b948fa6afe0e91c671724c8123cb589bba0cc", "lines": "222-226"}
+  ],
+  "material3": {
+    "artifact": "https://dl.google.com/dl/android/maven2/androidx/compose/material3/material3-android/1.4.0/material3-android-1.4.0-sources.jar",
+    "sha256": "3e3209422a382566a780e2c1410edd866e4474498098fdbcf942c690ade1ddaa",
+    "source_root": "commonMain/androidx/compose/material3/",
+    "sources": [
+      {"path": "NavigationBar.kt", "sha256": "05196bf694271e4944d75bc1fc8a0eddf7d1b802b458647db50eac53d16cefd7", "lines": "147-155,680-740,752-767"},
+      {"path": "NavigationRail.kt", "sha256": "7f576a14cc57dc5260acbae4e469427e0e6f0182bea8d32d2ec72b1e97f5f58a", "lines": "151-163,693-751,767-793"}
+    ],
+    "token_files": ["tokens/NavigationBarTokens.kt", "tokens/NavigationBarVerticalItemTokens.kt", "tokens/NavigationRailCollapsedTokens.kt", "tokens/NavigationRailVerticalItemTokens.kt", "tokens/NavigationRailBaselineItemTokens.kt"]
+  },
+  "destinations": [
+    {"label": "Dashboard", "key": "nav_dashboard", "icon": "icons/ic_dashboard.svg"},
+    {"label": "Pitch", "key": "nav_pitch", "icon": "icons/ic_pitch_analysis.svg"},
+    {"label": "Analysis", "key": "nav_analysis", "icon": "icons/ic_model_analysis.svg"},
+    {"label": "More", "key": "nav_more", "icon": "icons/ic_more.svg"}
+  ],
+  "hierarchy": {"wide": ["row", "rail", "capped main body"], "narrow": ["scaffold main body", "bottom navigation bar"]},
+  "logical_dimensions": {
+    "rail_breakpoint": 600, "content_cap_excluding_rail": 1040,
+    "rail_width": 80, "rail_item_height": 56, "rail_top_bottom_padding": 4, "rail_item_gap": 4,
+    "bar_height": 80, "bar_item_gap": 8, "bar_tonal_elevation": 0,
+    "indicator_width": 56, "indicator_height": 32, "icon_size": 24, "indicator_label_gap": 4,
+    "bar_indicator_top": 12, "rail_indicator_top": 0,
+    "label_font_size": 12, "label_line_height": 16, "label_weight": 500, "label_letter_spacing": 0.5
+  },
+  "roles": {"nav": "surfaceContainer", "selected_icon": "onPrimaryContainer", "selected_text": "onSurface", "indicator": "primaryContainer", "unselected_icon_and_text": "onSurfaceVariant", "body": "background"},
+  "scope": "desktop logical units without android system bar insets or physical density equivalence"
+}
