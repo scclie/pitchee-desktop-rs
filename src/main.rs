@@ -1,7 +1,7 @@
 use gpui::{
     App, AppContext, Application, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px, size,
 };
-use pitchee_desktop_rs::{assets::EmbeddedAssets, navigation::Destination, ui::shell::Shell};
+use pitchee_desktop_rs::{assets::EmbeddedAssets, ui::app::AppRoot};
 
 fn main() {
     Application::new()
@@ -28,7 +28,7 @@ fn main() {
                     // the 0.2.2 wayland backend ignores the initial TitlebarOptions
                     // title, so the native toplevel needs it set separately
                     window.set_window_title("Pitchee Desktop");
-                    cx.new(|cx| Shell::new(Destination::default(), window, cx))
+                    cx.new(|cx| AppRoot::new(window, cx))
                 },
             )
             .expect("failed to open the Pitchee Desktop window");

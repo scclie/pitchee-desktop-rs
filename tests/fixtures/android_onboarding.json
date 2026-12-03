@@ -1,0 +1,58 @@
+{
+  "revision": "28d5bc57c3461da79d778c4376b5eb223ba5faae",
+  "source_root": "https://github.com/Project-Pitchee/Pitchee-Android/blob/28d5bc57c3461da79d778c4376b5eb223ba5faae/app/src/main/",
+  "sources": {
+    "java/io/rovly/pitchee/feature/onboarding/OnboardingScreen.kt": "2b2e574a692a89b4ddf4c38d4543bb6963a7e5a70b8699fff2f6852461bdd4a7",
+    "java/io/rovly/pitchee/feature/settings/VoicePreference.kt": "2cd33010bc10ccec3b845d5116c9516140cc873e80898e88d846d226e574b5a3",
+    "java/io/rovly/pitchee/ui/common/ScreenTitle.kt": "5a87f36c4fe15921178868d1507a9fdbbf9121fde3a085cf6e555646d9039aa8",
+    "res/values-en/strings.xml": "2c67bfe8b99fc2f191561626b37b948fa6afe0e91c671724c8123cb589bba0cc"
+  },
+  "extraction": "independently transcribed from the pinned Kotlin and English resources before fixture assertions",
+  "onboarding_version": 2,
+  "effective_fallback": "feminine",
+  "initial_selection": null,
+  "choices": [
+    {"raw": "masculine", "profile": "MASCULINIZATION", "title": "Masculine-Leaning Voice", "description": "Explore a lower, fuller sound"},
+    {"raw": "feminine", "profile": "FEMINIZATION", "title": "Feminine-Leaning Voice", "description": "Explore a brighter, softer sound"}
+  ],
+  "strings": {
+    "wordmark": "PITCHEE",
+    "onboarding_preferences_title": "Help Us Get to Know You Better",
+    "onboarding_preferences_subtitle": "Pick a direction to explore. You can change this anytime.",
+    "onboarding_preferences_prompt": "What kind of voice are you aiming for?",
+    "onboarding_finish_setup": "Finish Setup"
+  },
+  "layout_dp": {
+    "header_horizontal": 24, "header_vertical": 18,
+    "body_horizontal": 24, "pretitle": 20, "subtitle_top": 2,
+    "prompt_top": 34, "prompt_bottom": 14,
+    "card_gap": 12, "card_radius": 16,
+    "card_horizontal": 16, "card_vertical": 14, "description_top": 3,
+    "body_bottom": 16,
+    "finish_horizontal": 24, "finish_vertical": 18, "finish_height": 56, "finish_radius": 16
+  },
+  "typography": {
+    "wordmark": [16, 24, 0.15, 900], "title": [32, 40, 0, 700],
+    "subtitle": [16, 24, 0.5, 400], "prompt": [22, 28, 0, 700],
+    "card_title": [16, 24, 0.15, 700], "description": [14, 20, 0.25, 400],
+    "finish": [16, 24, 0.15, 700]
+  },
+  "roles": {
+    "background": "background", "content": "onBackground", "title": "onSurface",
+    "subtitle": "onSurfaceVariant", "description": "onSurfaceVariant",
+    "selected_card": "primaryContainer", "selected_content": "onPrimaryContainer",
+    "unselected_card": "surfaceContainerLow", "unselected_content": "onSurface",
+    "selected_radio": "primary", "unselected_radio": "onSurfaceVariant",
+    "enabled_button": "primary", "enabled_button_content": "onPrimary",
+    "disabled_button": "onSurface", "disabled_button_content": "onSurfaceVariant"
+  },
+  "material3": {
+    "artifact": "https://dl.google.com/dl/android/maven2/androidx/compose/material3/material3-android/1.4.0/material3-android-1.4.0-sources.jar",
+    "artifact_sha256": "3e3209422a382566a780e2c1410edd866e4474498098fdbcf942c690ade1ddaa",
+    "RadioButtonTokens.kt_sha256": "d0bc311009c398a2f799b32dda7ccf35823588509aad5f2fc8cf2858b37bc4ba",
+    "FilledButtonTokens.kt_sha256": "8e345f9ef17e6691d60666443ee9e35ca20fb16b47e4b606fe204e31999f9dee",
+    "radio_icon_dp": 20, "radio_stroke_dp": 2, "radio_dot_dp": 10,
+    "minimum_interactive_dp": 48,
+    "disabled_button_alpha": 0.1, "disabled_button_content_alpha": 0.38
+  }
+}

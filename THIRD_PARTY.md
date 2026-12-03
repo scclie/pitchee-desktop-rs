@@ -1,5 +1,25 @@
 # third-party notices
 
+## android voice preference onboarding
+
+- single page layout and English copy follow `OnboardingScreen.kt`, `ScreenTitle.kt`,
+  `VoicePreference.kt` and `values-en/strings.xml` at Android revision
+  `28d5bc57c3461da79d778c4376b5eb223ba5faae`, GPL-3.0-only
+- source https://github.com/Project-Pitchee/Pitchee-Android/tree/28d5bc57c3461da79d778c4376b5eb223ba5faae
+- `tests/fixtures/android_onboarding.json` retains independently transcribed source
+  values, hashes and role mappings without requiring the upstream checkout at test time
+- inherited radio geometry and button colors follow AndroidX Compose Material3
+  `material3-android` 1.4.0 `RadioButton.kt`, `Button.kt` and their token files
+  copyright 2021–2025 the android open source project, Apache-2.0
+- source artifact https://dl.google.com/dl/android/maven2/androidx/compose/material3/material3-android/1.4.0/material3-android-1.4.0-sources.jar
+- artifact sha-256 `3e3209422a382566a780e2c1410edd866e4474498098fdbcf942c690ade1ddaa`
+- license https://www.apache.org/licenses/LICENSE-2.0
+- desktop safe content insets and keyboard focus rings replace Android system bars
+  and touch feedback, the source string punctuation and capitalization are retained
+- preference storage is private local JSON under the retained `pitchee-desktop` XDG
+  identity, the native analyzer profile is unchanged
+- serde_json is also used at runtime for voice preference storage with its existing pin
+
 ## android navigation shell defaults
 
 - primary destination order, resource associations, layout threshold, content cap and
