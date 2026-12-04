@@ -46,6 +46,7 @@ versions are recorded in `Cargo.lock`, with original licenses and notices in eac
 | [hound](https://github.com/ruuda/hound) | Apache-2.0 |
 | [tempfile](https://github.com/Stebalien/tempfile) | MIT OR Apache-2.0 |
 | [cpal](https://github.com/RustAudio/cpal) | Apache-2.0 |
+| [unicode-segmentation](https://github.com/unicode-rs/unicode-segmentation) | MIT OR Apache-2.0 |
 | [roxmltree](https://github.com/RazrFalcon/roxmltree), development only | MIT OR Apache-2.0 |
 | [sha2](https://github.com/RustCrypto/hashes), development only | MIT OR Apache-2.0 |
 

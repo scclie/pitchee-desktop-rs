@@ -12,6 +12,7 @@ use crate::{
         typography::*,
     },
     navigation::{MorePage, SettingsPage, appearance_mode},
+    passages::{OFFICIAL, PassageChange, PassageSettings, PassageSource, trim_passage},
     preferences::VoicePreference,
 };
 use gpui::{
@@ -21,6 +22,7 @@ use gpui::{
 
 pub struct PreferenceRequested(pub VoicePreference);
 pub struct PaletteRequested(pub Palette);
+pub struct PassageRequested(pub PassageChange);
 
 const MENU_ITEMS: [(&str, Icon, MorePage); 5] = [
     ("Spectrum", Icon::Spectrum, MorePage::Spectrum),
@@ -41,13 +43,22 @@ pub struct More {
     palette_pending: Option<Palette>,
     palette_error: Option<String>,
     palette_request_in_view: bool,
-    focus: [FocusHandle; 8],
+    focus: [FocusHandle; 9],
+    passages: PassageSettings,
+    passage_pending: Option<PassageChange>,
+    passage_busy: bool,
+    passage_request_in_view: bool,
+    passage_error: Option<String>,
+    editor: Option<gpui::Entity<super::text_input::TextInput>>,
+    editor_subscription: Option<gpui::Subscription>,
+    captured_draft: Option<(gpui::EntityId, u64)>,
     scroll: ScrollHandle,
     bounds_observer: Option<gpui::Subscription>,
 }
 
 impl EventEmitter<PreferenceRequested> for More {}
 impl EventEmitter<PaletteRequested> for More {}
+impl EventEmitter<PassageRequested> for More {}
 
 impl More {
     pub fn new(
@@ -72,11 +83,83 @@ impl More {
             }),
             scroll: ScrollHandle::new(),
             bounds_observer: None,
+            passages: PassageSettings::default(),
+            passage_pending: None,
+            passage_busy: false,
+            passage_request_in_view: false,
+            passage_error: None,
+            editor: None,
+            editor_subscription: None,
+            captured_draft: None,
         }
     }
 
     pub fn palette(&self) -> Palette {
         self.palette
+    }
+
+    pub(crate) fn passages_saved(
+        &mut self,
+        settings: PassageSettings,
+        pending: bool,
+        error: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.passage_pending.is_some() && !pending {
+            if self.passage_request_in_view && error.is_some() {
+                self.scroll.scroll_to_bottom();
+            }
+            self.passage_request_in_view = false;
+            if error.is_none() {
+                if let (Some((id, revision)), Some(editor)) =
+                    (self.captured_draft.take(), &self.editor)
+                    && editor.entity_id() == id
+                {
+                    editor.update(cx, |editor, cx| {
+                        editor.normalize_saved(revision, &settings.custom_text, cx)
+                    });
+                }
+            } else {
+                self.captured_draft = None;
+            }
+            self.passage_pending = None;
+        }
+        self.passages = settings;
+        self.passage_busy = pending;
+        self.passage_error = error;
+        if let Some(editor) = &self.editor {
+            editor.update(cx, |editor, _| editor.palette = self.palette);
+        }
+        cx.notify();
+    }
+
+    fn passage_source(&self) -> PassageSource {
+        match self.passage_pending {
+            Some(PassageChange::Source(source)) => source,
+            _ => self.passages.source,
+        }
+    }
+
+    fn custom_saved(&self, cx: &gpui::App) -> bool {
+        !trim_passage(&self.passages.custom_text).is_empty()
+            && self.passage_pending.is_none()
+            && self
+                .editor
+                .as_ref()
+                .is_some_and(|editor| editor.read(cx).content.as_ref() == self.passages.custom_text)
+    }
+
+    fn focus_control(&self, index: usize, window: &mut Window, cx: &Context<Self>) {
+        if self.settings == SettingsPage::Passages
+            && self.passage_source() == PassageSource::Custom
+            && index == 3
+        {
+            if let Some(editor) = &self.editor {
+                editor.read(cx).focus.focus(window);
+            }
+        } else {
+            self.focus[index].focus(window);
+        }
     }
 
     pub(crate) fn saved(
@@ -127,6 +210,20 @@ impl More {
     ) {
         self.page = page;
         self.settings = settings;
+        self.passage_request_in_view = false;
+        if page != MorePage::Settings {
+            self.editor = None;
+            self.editor_subscription = None;
+        } else if self.editor.is_none() {
+            let editor = cx
+                .new(|cx| super::text_input::TextInput::new(self.passages.custom_text.clone(), cx));
+            self.editor_subscription = Some(
+                cx.subscribe(&editor, |_, _, _: &super::text_input::Edited, cx| {
+                    cx.notify()
+                }),
+            );
+            self.editor = Some(editor);
+        }
         self.request_in_view = false;
         self.palette_request_in_view = false;
         self.scroll = ScrollHandle::new();
@@ -185,7 +282,10 @@ impl More {
                 cx,
             ),
             (MorePage::Settings, SettingsPage::VoiceGoal)
-                if self.pending.is_none() && self.palette_pending.is_none() =>
+                if self.pending.is_none()
+                    && self.palette_pending.is_none()
+                    && self.passage_pending.is_none()
+                    && !self.passage_busy =>
             {
                 let preference = GOALS[index - 1].preference;
                 self.focus[index].focus(window);
@@ -199,7 +299,10 @@ impl More {
                 }
             }
             (MorePage::Settings, SettingsPage::Theme)
-                if self.pending.is_none() && self.palette_pending.is_none() =>
+                if self.pending.is_none()
+                    && self.palette_pending.is_none()
+                    && self.passage_pending.is_none()
+                    && !self.passage_busy =>
             {
                 let palette = PALETTES[index - 1].0;
                 self.focus[index].focus(window);
@@ -210,6 +313,47 @@ impl More {
                     cx.emit(PaletteRequested(palette));
                     cx.notify();
                 }
+            }
+            (MorePage::Settings, SettingsPage::Passages) => {
+                self.focus_control(index, window, cx);
+                if self.pending.is_some()
+                    || self.palette_pending.is_some()
+                    || self.passage_pending.is_some()
+                    || self.passage_busy
+                {
+                    return;
+                }
+                let change = match index {
+                    1 if self.passages.source != PassageSource::Official => {
+                        PassageChange::Source(PassageSource::Official)
+                    }
+                    2 if self.passages.source != PassageSource::Custom => {
+                        PassageChange::Source(PassageSource::Custom)
+                    }
+                    3..=8
+                        if self.passages.source == PassageSource::Official
+                            && self.passages.official_index != index - 3 =>
+                    {
+                        PassageChange::OfficialIndex(index - 3)
+                    }
+                    4 if self.passages.source == PassageSource::Custom => {
+                        let Some(editor) = &self.editor else {
+                            return;
+                        };
+                        let draft = editor.read(cx);
+                        if trim_passage(&draft.content).is_empty() {
+                            return;
+                        }
+                        self.captured_draft = Some((editor.entity_id(), draft.revision));
+                        PassageChange::CustomText(draft.content.to_string())
+                    }
+                    _ => return,
+                };
+                self.passage_pending = Some(change.clone());
+                self.passage_request_in_view = true;
+                self.passage_error = None;
+                cx.emit(PassageRequested(change));
+                cx.notify();
             }
             (MorePage::Settings, SettingsPage::About) => {
                 if let Some(url) = about::LINKS.get(index - 1) {
@@ -228,13 +372,39 @@ impl More {
             (MorePage::Settings, SettingsPage::VoiceGoal) => 0..=2,
             (MorePage::Settings, SettingsPage::Theme) => 0..=6,
             (MorePage::Settings, SettingsPage::About) => 0..=6,
+            (MorePage::Settings, SettingsPage::Passages) => {
+                0..=if self.passage_source() == PassageSource::Official {
+                    8
+                } else {
+                    4
+                }
+            }
             _ => 0..=0,
         }
     }
 
     fn reveal(&self, index: usize) {
+        if self.page == MorePage::Settings
+            && self.settings == SettingsPage::Passages
+            && self.passage_source() == PassageSource::Custom
+            && index >= 3
+        {
+            self.scroll
+                .scroll_to_top_of_item(if index == 3 { 6 } else { 8 });
+            return;
+        }
         let item = match (self.page, self.settings, index) {
             (_, _, 0) => 0,
+            (MorePage::Settings, SettingsPage::Passages, 1 | 2) => 4,
+            (MorePage::Settings, SettingsPage::Passages, index) => {
+                if self.passage_source() == PassageSource::Official {
+                    index + 3
+                } else if index == 3 {
+                    6
+                } else {
+                    8
+                }
+            }
             (MorePage::Settings, SettingsPage::About, index) => about::LINK_ITEMS[index - 1],
             (MorePage::Menu, _, 1) => 2,
             (MorePage::Menu, _, 2) => 4,
@@ -246,6 +416,16 @@ impl More {
     }
 
     pub(crate) fn reveal_focused_control(&self, window: &Window, cx: &mut Context<Self>) {
+        if self.settings == SettingsPage::Passages
+            && self
+                .editor
+                .as_ref()
+                .is_some_and(|editor| editor.read(cx).focus.is_focused(window))
+        {
+            self.reveal(3);
+            cx.notify();
+            return;
+        }
         if let Some(index) = self.controls().find(|i| self.focus[*i].is_focused(window)) {
             self.reveal(index);
             cx.notify();
@@ -253,6 +433,30 @@ impl More {
     }
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.page == MorePage::Settings
+            && self.settings == SettingsPage::Passages
+            && self
+                .editor
+                .as_ref()
+                .is_some_and(|editor| editor.read(cx).focus.is_focused(window))
+        {
+            match event.keystroke.key.as_str() {
+                "escape" if !event.is_held => self.back(window, cx),
+                "left" if event.keystroke.modifiers.alt && !event.is_held => self.back(window, cx),
+                "tab" => {
+                    if event.keystroke.modifiers.shift {
+                        window.focus_prev();
+                    } else {
+                        window.focus_next();
+                    }
+                    self.reveal_focused_control(window, cx);
+                }
+                _ => return,
+            }
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         let Some(index) = self.controls().find(|i| self.focus[*i].is_focused(window)) else {
             return;
         };
@@ -272,9 +476,7 @@ impl More {
                 } else {
                     window.focus_next();
                 }
-                if let Some(next) = self.controls().find(|i| self.focus[*i].is_focused(window)) {
-                    self.reveal(next);
-                }
+                self.reveal_focused_control(window, cx);
             }
             "up" | "down" if !event.is_held => {
                 let range = self.controls();
@@ -283,7 +485,7 @@ impl More {
                 } else {
                     (index + 1).min(*range.end())
                 };
-                self.focus[next].focus(window);
+                self.focus_control(next, window, cx);
                 self.reveal(next);
             }
             _ => return,
@@ -343,6 +545,9 @@ impl Render for More {
                     }
                     cx.notify();
                 }
+                if this.page == MorePage::Settings && this.settings == SettingsPage::Passages {
+                    this.reveal_focused_control(window, cx);
+                }
             }));
         }
         let scheme = ThemeScheme::new(self.palette, appearance_mode(window.appearance()));
@@ -395,6 +600,22 @@ impl Render for More {
             .flex()
             .flex_col()
             .on_key_down(cx.listener(Self::key))
+            .on_scroll_wheel(cx.listener(|this, _: &gpui::ScrollWheelEvent, window, cx| {
+                if this.page == MorePage::Settings
+                    && this.settings == SettingsPage::Passages
+                    && this.passage_source() == PassageSource::Custom
+                    && (this.focus[4].is_focused(window)
+                        || this
+                            .editor
+                            .as_ref()
+                            .is_some_and(|editor| editor.read(cx).focus.is_focused(window)))
+                {
+                    // reveal after the scroll container applies its offset so focus stays reachable
+                    cx.defer_in(window, |this, window, cx| {
+                        this.reveal_focused_control(window, cx)
+                    });
+                }
+            }))
             .child(heading);
         match (self.page, self.settings) {
             (MorePage::Menu, _) => {
@@ -569,6 +790,77 @@ impl Render for More {
                     );
                 }
             }
+            (MorePage::Settings, SettingsPage::Passages) => {
+                body = body
+                    .child(spacer(24.))
+                    .child(super::passages::heading())
+                    .child(spacer(10.));
+                let selected = self.passage_source();
+                if selected == PassageSource::Official
+                    && self
+                        .editor
+                        .as_ref()
+                        .is_some_and(|editor| editor.read(cx).focus.is_focused(window))
+                {
+                    // a failed optimistic source switch can remove the focused editor from this route
+                    self.focus[2].focus(window);
+                }
+                body = body
+                    .child(super::passages::segments(
+                        selected,
+                        &scheme,
+                        |card, id, index| {
+                            self.control(card, id, index, window, cx).into_any_element()
+                        },
+                    ))
+                    .child(spacer(12.));
+                if selected == PassageSource::Official {
+                    for (i, passage) in OFFICIAL.iter().enumerate() {
+                        body = body.child(self.control(
+                            super::passages::official_row(
+                                *passage,
+                                i == self.passages.official_index,
+                                &scheme,
+                            ),
+                            super::passages::ROW_IDS[i],
+                            i + 3,
+                            window,
+                            cx,
+                        ));
+                    }
+                } else if let Some(editor) = self.editor.clone() {
+                    editor.update(cx, |editor, _| editor.palette = self.palette);
+                    let draft = editor.read(cx);
+                    let enabled = !trim_passage(&draft.content).is_empty()
+                        && self.passage_pending.is_none()
+                        && !self.passage_busy
+                        && self.pending.is_none()
+                        && self.palette_pending.is_none();
+                    let saved = self.custom_saved(cx);
+                    body = body.child(editor).child(spacer(10.)).child(self.control(
+                        super::passages::save_button(enabled, &scheme),
+                        "passage-save",
+                        4,
+                        window,
+                        cx,
+                    ));
+                    if saved {
+                        body = body.child(super::passages::saved_label(&scheme));
+                    }
+                }
+                if let Some(error) = &self.passage_error {
+                    body = body.child(
+                        div()
+                            .id("passage-error")
+                            .debug_selector(|| "passage-error".into())
+                            .mt(px(12.))
+                            .text_color(color(ThemeRole::Error))
+                            .child(format!(
+                                "could not save passage: {error} — choose again to retry"
+                            )),
+                    );
+                }
+            }
             (MorePage::Settings, SettingsPage::About) => {
                 body = body.children(about::content(&scheme, |card, id, index| {
                     self.control(card, id, index, window, cx).into_any_element()
@@ -590,10 +882,458 @@ impl Render for More {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use gpui::{KeyDownEvent, Keystroke, TestAppContext, size};
     use std::{cell::RefCell, rc::Rc};
+
+    #[gpui::test]
+    fn custom_segment_forward_tab_reveals_entire_editor_without_resize(cx: &mut TestAppContext) {
+        let (more, cx) =
+            cx.add_window_view(|_, cx| More::new(VoicePreference::Feminine, None, None, cx));
+        cx.simulate_resize(size(px(320.), px(350.)));
+        cx.update(|window, cx| {
+            more.update(cx, |m, cx| {
+                m.passages.source = PassageSource::Custom;
+                m.route(MorePage::Settings, SettingsPage::Passages, 2, window, cx);
+                m.reveal(2);
+            })
+        });
+        cx.run_until_parked();
+        let viewport = cx.debug_bounds("more-scroll").unwrap();
+        let before = cx.debug_bounds("passage-editor").unwrap();
+        assert!(
+            before.bottom() > viewport.bottom(),
+            "fixture starts with a clipped editor"
+        );
+        cx.simulate_keystrokes("tab");
+        assert!(cx.update(|window, cx| {
+            more.read(cx)
+                .editor
+                .as_ref()
+                .unwrap()
+                .read(cx)
+                .focus
+                .is_focused(window)
+        }));
+        let editor = cx.debug_bounds("passage-editor").unwrap();
+        let viewport = cx.debug_bounds("more-scroll").unwrap();
+        assert!(
+            editor.top() >= viewport.top() && editor.bottom() <= viewport.bottom(),
+            "{editor:?} outside {viewport:?}"
+        );
+    }
+
+    #[gpui::test]
+    fn kotlin_whitespace_controls_save_gating_and_confirmed_status(cx: &mut TestAppContext) {
+        use gpui::EntityInputHandler;
+        let (more, cx) =
+            cx.add_window_view(|_, cx| More::new(VoicePreference::Feminine, None, None, cx));
+        cx.simulate_resize(size(px(420.), px(1000.)));
+        let requests = Rc::new(RefCell::new(Vec::new()));
+        let received = requests.clone();
+        let _subscription = cx.update(|_, cx| {
+            cx.subscribe(&more, move |_, event: &PassageRequested, _| {
+                received.borrow_mut().push(event.0.clone())
+            })
+        });
+        for (text, blank) in [
+            ("\u{1c}\u{1d}\u{1e}\u{1f}", true),
+            ("\u{85}", false),
+            ("\u{2003}", true),
+        ] {
+            cx.update(|window, cx| {
+                more.update(cx, |m, cx| {
+                    m.route(MorePage::Menu, SettingsPage::Menu, 5, window, cx);
+                    m.passages_saved(
+                        PassageSettings {
+                            source: PassageSource::Custom,
+                            custom_text: text.into(),
+                            ..Default::default()
+                        },
+                        false,
+                        None,
+                        cx,
+                    );
+                    m.route(MorePage::Settings, SettingsPage::Passages, 0, window, cx);
+                    assert_eq!(m.custom_saved(cx), !blank, "saved status for {text:?}");
+                    m.editor.as_ref().unwrap().update(cx, |i, cx| {
+                        i.replace_text_in_range(
+                            Some(0..text.encode_utf16().count()),
+                            text,
+                            window,
+                            cx,
+                        )
+                    });
+                })
+            });
+            let count = requests.borrow().len();
+            let save = cx.debug_bounds("passage-save").unwrap();
+            cx.simulate_click(save.center(), Default::default());
+            assert_eq!(
+                requests.borrow().len(),
+                count + usize::from(!blank),
+                "save gating for {text:?}"
+            );
+            if !blank {
+                assert_eq!(
+                    requests.borrow().last(),
+                    Some(&PassageChange::CustomText("\u{85}".into()))
+                );
+                cx.update(|_, cx| {
+                    more.update(cx, |m, cx| {
+                        m.passages_saved(m.passages.clone(), false, None, cx)
+                    })
+                });
+            }
+        }
+    }
+
+    pub(in crate::ui) fn mounted_editor(
+        more: &More,
+    ) -> gpui::Entity<super::super::text_input::TextInput> {
+        more.editor.clone().unwrap()
+    }
+    pub(in crate::ui) fn saved_status(more: &More, cx: &gpui::App) -> bool {
+        more.custom_saved(cx)
+    }
+    pub(in crate::ui) fn passage_error(more: &More) -> Option<&str> {
+        more.passage_error.as_deref()
+    }
+
+    #[gpui::test]
+    fn passage_draft_lifetime_pending_revision_and_remount_busy_guard(cx: &mut TestAppContext) {
+        use gpui::EntityInputHandler;
+        let (more, cx) =
+            cx.add_window_view(|_, cx| More::new(VoicePreference::Feminine, None, None, cx));
+        cx.simulate_resize(size(px(420.), px(1000.)));
+        cx.update(|window, cx| {
+            more.update(cx, |m, cx| {
+                m.passages.source = PassageSource::Custom;
+                m.route(MorePage::Settings, SettingsPage::Passages, 0, window, cx);
+            })
+        });
+        let editor = more.read_with(cx, |m, _| m.editor.clone().unwrap());
+        cx.update(|window, cx| {
+            editor.update(cx, |i, cx| {
+                i.replace_text_in_range(None, "  draft 声  ", window, cx)
+            });
+            more.update(cx, |m, cx| m.activate(4, window, cx));
+            editor.update(cx, |i, cx| i.replace_text_in_range(None, "new", window, cx));
+            more.update(cx, |m, cx| {
+                m.passages_saved(
+                    PassageSettings {
+                        source: PassageSource::Custom,
+                        custom_text: "draft 声".into(),
+                        ..Default::default()
+                    },
+                    false,
+                    None,
+                    cx,
+                )
+            });
+        });
+        assert_eq!(
+            editor.read_with(cx, |i, _| i.content.to_string()),
+            "  draft 声  new"
+        );
+        assert!(!more.read_with(cx, |m, cx| m.custom_saved(cx)));
+        cx.update(|window, cx| {
+            more.update(cx, |m, cx| {
+                m.route(MorePage::Settings, SettingsPage::Theme, 0, window, cx);
+                m.palette_saved(Palette::Ocean, None, None, cx);
+                m.route(MorePage::Settings, SettingsPage::Passages, 0, window, cx);
+            })
+        });
+        assert_eq!(more.read_with(cx, |m, _| m.editor.clone().unwrap()), editor);
+        assert_eq!(
+            editor.read_with(cx, |i, _| i.content.to_string()),
+            "  draft 声  new"
+        );
+        let old = editor.downgrade();
+        drop(editor);
+        cx.update(|window, cx| {
+            more.update(cx, |m, cx| {
+                m.route(MorePage::Menu, SettingsPage::Menu, 5, window, cx);
+                m.passages_saved(m.passages.clone(), true, None, cx);
+                m.route(MorePage::Settings, SettingsPage::Passages, 0, window, cx);
+                m.activate(4, window, cx);
+                assert!(
+                    m.passage_pending.is_none(),
+                    "remounted settings cannot submit into an existing root write"
+                );
+            })
+        });
+        cx.run_until_parked();
+        cx.cx.update(|_| {});
+        assert!(old.upgrade().is_none());
+        assert_eq!(
+            more.read_with(cx, |m, cx| m
+                .editor
+                .as_ref()
+                .unwrap()
+                .read(cx)
+                .content
+                .to_string()),
+            "draft 声"
+        );
+    }
+
+    #[gpui::test]
+    fn passage_narrow_editor_keys_tab_reveal_and_source_geometry(cx: &mut TestAppContext) {
+        let (more, cx) =
+            cx.add_window_view(|_, cx| More::new(VoicePreference::Feminine, None, None, cx));
+        cx.simulate_resize(size(px(320.), px(400.)));
+        cx.update(|window, cx| {
+            more.update(cx, |m, cx| {
+                m.route(MorePage::Settings, SettingsPage::Passages, 0, window, cx)
+            })
+        });
+        cx.run_until_parked();
+        let heading = cx.debug_bounds("passage-heading").unwrap();
+        assert!(heading.top() - cx.debug_bounds("more-back").unwrap().bottom() >= px(24.));
+        assert_eq!(
+            cx.debug_bounds("passage-official").unwrap().size.height,
+            px(48.)
+        );
+        cx.simulate_keystrokes("down down enter");
+        cx.update(|_, cx| {
+            more.update(cx, |m, cx| {
+                m.passages_saved(
+                    PassageSettings {
+                        source: PassageSource::Custom,
+                        ..Default::default()
+                    },
+                    false,
+                    None,
+                    cx,
+                )
+            })
+        });
+        cx.simulate_keystrokes("tab");
+        assert!(cx.update(|window, cx| {
+            more.read(cx)
+                .editor
+                .as_ref()
+                .unwrap()
+                .read(cx)
+                .focus
+                .is_focused(window)
+        }));
+        cx.simulate_input("声\nline");
+        cx.simulate_keystrokes("home shift-end backspace enter");
+        assert_eq!(
+            more.read_with(cx, |m, _| m.settings),
+            SettingsPage::Passages
+        );
+        for width in [600., 599., 320.] {
+            cx.simulate_resize(size(px(width), px(350.)));
+            cx.run_until_parked();
+            let bounds = cx.debug_bounds("passage-editor").unwrap();
+            assert!(
+                bounds.top() >= px(0.) && bounds.bottom() <= px(350.),
+                "{bounds:?}"
+            );
+        }
+        cx.simulate_keystrokes("tab");
+        let bounds = cx.debug_bounds("passage-save").unwrap();
+        assert!(
+            bounds.top() >= px(0.) && bounds.bottom() <= px(350.),
+            "{bounds:?}"
+        );
+        cx.simulate_event(gpui::ScrollWheelEvent {
+            position: gpui::point(px(10.), px(10.)),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(500.))),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+        let bounds = cx.debug_bounds("passage-save").unwrap();
+        assert!(
+            bounds.top() >= px(0.) && bounds.bottom() <= px(350.),
+            "focused save remains visible after outer scroll: {bounds:?}"
+        );
+        cx.simulate_keystrokes("shift-tab escape");
+        assert_eq!(more.read_with(cx, |m, _| m.settings), SettingsPage::Menu);
+        assert!(cx.update(|window, cx| more.read(cx).focus[4].is_focused(window)));
+    }
+
+    #[gpui::test]
+    fn passage_narrow_save_failure_is_visible_and_late_errors_do_not_scroll_new_routes(
+        cx: &mut TestAppContext,
+    ) {
+        use gpui::EntityInputHandler;
+        let (more, cx) =
+            cx.add_window_view(|_, cx| More::new(VoicePreference::Feminine, None, None, cx));
+        cx.simulate_resize(size(px(320.), px(350.)));
+        cx.update(|window, cx| {
+            more.update(cx, |m, cx| {
+                m.passages.source = PassageSource::Custom;
+                m.route(MorePage::Settings, SettingsPage::Passages, 0, window, cx);
+                m.editor.as_ref().unwrap().update(cx, |i, cx| {
+                    i.replace_text_in_range(None, "draft", window, cx)
+                });
+                m.activate(4, window, cx);
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            more.update(cx, |m, cx| {
+                m.passages_saved(
+                    m.passages.clone(),
+                    false,
+                    Some("injected failure".into()),
+                    cx,
+                )
+            })
+        });
+        cx.run_until_parked();
+        let error = cx.debug_bounds("passage-error").unwrap();
+        assert!(
+            error.top() >= px(0.) && error.bottom() <= px(350.),
+            "{error:?}"
+        );
+        cx.update(|window, cx| {
+            more.update(cx, |m, cx| {
+                m.activate(4, window, cx);
+                m.back(window, cx);
+            })
+        });
+        let offset = more.read_with(cx, |m, _| m.scroll.offset());
+        cx.update(|_, cx| {
+            more.update(cx, |m, cx| {
+                m.passages_saved(m.passages.clone(), false, Some("late failure".into()), cx)
+            })
+        });
+        cx.run_until_parked();
+        assert_eq!(more.read_with(cx, |m, _| m.scroll.offset()), offset);
+        assert_eq!(more.read_with(cx, |m, _| m.settings), SettingsPage::Menu);
+    }
+
+    #[gpui::test]
+    fn passages_keyboard_all_indices_sources_blank_gating_and_no_keyup_duplicates(
+        cx: &mut TestAppContext,
+    ) {
+        let (more, cx) =
+            cx.add_window_view(|_, cx| More::new(VoicePreference::Feminine, None, None, cx));
+        cx.simulate_resize(size(px(420.), px(1000.)));
+        let requests = Rc::new(RefCell::new(Vec::new()));
+        let received = requests.clone();
+        let _subscription = cx.update(|_, cx| {
+            cx.subscribe(&more, move |_, event: &PassageRequested, _| {
+                received.borrow_mut().push(event.0.clone())
+            })
+        });
+        cx.update(|window, cx| {
+            more.update(cx, |m, cx| {
+                m.route(MorePage::Settings, SettingsPage::Passages, 0, window, cx)
+            })
+        });
+        cx.simulate_keystrokes("down down down enter");
+        assert!(requests.borrow().is_empty());
+        for index in 1..6 {
+            cx.simulate_keystrokes("down enter enter space");
+            assert_eq!(
+                requests.borrow().last(),
+                Some(&PassageChange::OfficialIndex(index))
+            );
+            cx.simulate_event(gpui::KeyUpEvent {
+                keystroke: Keystroke::parse("enter").unwrap(),
+            });
+            assert_eq!(requests.borrow().len(), index);
+            cx.update(|_, cx| {
+                more.update(cx, |m, cx| {
+                    let mut settings = m.passages.clone();
+                    settings.official_index = index;
+                    m.passages_saved(settings, false, None, cx);
+                })
+            });
+        }
+        cx.simulate_keystrokes("up up up up up enter");
+        assert_eq!(
+            requests.borrow().last(),
+            Some(&PassageChange::OfficialIndex(0))
+        );
+        cx.update(|_, cx| {
+            more.update(cx, |m, cx| {
+                m.passages_saved(PassageSettings::default(), false, None, cx)
+            })
+        });
+        cx.simulate_keystrokes("up enter");
+        assert_eq!(
+            requests.borrow().last(),
+            Some(&PassageChange::Source(PassageSource::Custom))
+        );
+        cx.update(|_, cx| {
+            more.update(cx, |m, cx| {
+                m.passages_saved(
+                    PassageSettings {
+                        source: PassageSource::Custom,
+                        ..Default::default()
+                    },
+                    false,
+                    None,
+                    cx,
+                )
+            })
+        });
+        let count = requests.borrow().len();
+        cx.simulate_keystrokes("tab tab enter");
+        assert_eq!(
+            requests.borrow().len(),
+            count,
+            "blank custom save does not emit"
+        );
+        cx.simulate_keystrokes("shift-tab");
+        cx.simulate_input("\u{2003}\n  ");
+        cx.simulate_keystrokes("tab enter");
+        assert_eq!(
+            requests.borrow().len(),
+            count,
+            "unicode whitespace is blank"
+        );
+        cx.simulate_keystrokes("shift-tab ctrl-a");
+        cx.simulate_input("声");
+        cx.simulate_keystrokes("tab enter enter space");
+        assert_eq!(requests.borrow().len(), count + 1);
+        assert_eq!(
+            requests.borrow().last(),
+            Some(&PassageChange::CustomText("声".into()))
+        );
+    }
+
+    #[gpui::test]
+    fn failed_source_switch_does_not_leave_focus_on_a_hidden_editor(cx: &mut TestAppContext) {
+        let (more, cx) =
+            cx.add_window_view(|_, cx| More::new(VoicePreference::Feminine, None, None, cx));
+        cx.simulate_resize(size(px(420.), px(1000.)));
+        cx.update(|window, cx| {
+            more.update(cx, |m, cx| {
+                m.route(MorePage::Settings, SettingsPage::Passages, 0, window, cx)
+            })
+        });
+        cx.simulate_keystrokes("down down enter tab");
+        assert!(cx.update(|window, cx| {
+            more.read(cx)
+                .editor
+                .as_ref()
+                .unwrap()
+                .read(cx)
+                .focus
+                .is_focused(window)
+        }));
+        cx.update(|_, cx| {
+            more.update(cx, |m, cx| {
+                m.passages_saved(
+                    PassageSettings::default(),
+                    false,
+                    Some("failed source write".into()),
+                    cx,
+                )
+            })
+        });
+        cx.run_until_parked();
+        assert!(cx.update(|window, cx| more.read(cx).focus[2].is_focused(window)));
+    }
 
     #[gpui::test]
     fn rust_port_repository_is_a_separate_link_below_author(cx: &mut TestAppContext) {

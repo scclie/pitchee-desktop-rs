@@ -7,6 +7,7 @@ use crate::{
         typography::{BODY_LARGE, HEADLINE_MEDIUM},
     },
     navigation::{Destination, ShellLayout, appearance_mode},
+    passages::{PassageChange, PassageSettings},
     preferences::VoicePreference,
 };
 use gpui::{
@@ -21,6 +22,10 @@ pub struct Shell {
     more: Option<Entity<super::more::More>>,
     more_subscription: Option<Subscription>,
     palette_subscription: Option<Subscription>,
+    passage_subscription: Option<Subscription>,
+    passages: PassageSettings,
+    passage_pending: bool,
+    passage_error: Option<String>,
     palette: Palette,
     palette_pending: Option<Palette>,
     palette_error: Option<String>,
@@ -31,10 +36,11 @@ pub struct Shell {
     _appearance: Subscription,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub enum SettingsChange {
     Goal(VoicePreference),
     Palette(Palette),
+    Passage(PassageChange),
 }
 
 pub struct SettingsUpdate {
@@ -57,6 +63,10 @@ impl Shell {
             more: None,
             more_subscription: None,
             palette_subscription: None,
+            passage_subscription: None,
+            passages: PassageSettings::default(),
+            passage_pending: false,
+            passage_error: None,
             palette: Palette::default(),
             palette_pending: None,
             palette_error: None,
@@ -80,6 +90,11 @@ impl Shell {
         self.refresh_more(cx);
     }
 
+    pub(crate) fn set_passages(&mut self, passages: PassageSettings, cx: &mut Context<Self>) {
+        self.passages = passages;
+        self.refresh_more(cx);
+    }
+
     pub fn palette(&self) -> Palette {
         self.palette
     }
@@ -100,6 +115,12 @@ impl Shell {
                     self.palette_error.clone(),
                     cx,
                 );
+                more.passages_saved(
+                    self.passages.clone(),
+                    self.passage_pending,
+                    self.passage_error.clone(),
+                    cx,
+                );
             });
         }
     }
@@ -113,6 +134,12 @@ impl Shell {
                 self.palette_error.clone(),
                 cx,
             );
+            more.passages_saved(
+                self.passages.clone(),
+                self.passage_pending,
+                self.passage_error.clone(),
+                cx,
+            );
             more
         });
         self.more_subscription = Some(cx.subscribe(
@@ -121,6 +148,7 @@ impl Shell {
                 if shell.more.as_ref() != Some(&view)
                     || shell.pending.is_some()
                     || shell.palette_pending.is_some()
+                    || shell.passage_pending
                 {
                     return;
                 }
@@ -139,6 +167,7 @@ impl Shell {
                 if shell.more.as_ref() != Some(&view)
                     || shell.pending.is_some()
                     || shell.palette_pending.is_some()
+                    || shell.passage_pending
                 {
                     return;
                 }
@@ -155,6 +184,47 @@ impl Shell {
             },
         ));
         self.more = Some(more);
+        self.passage_subscription = Some(cx.subscribe(
+            self.more.as_ref().unwrap(),
+            |shell, view, event: &super::more::PassageRequested, cx| {
+                if shell.more.as_ref() != Some(&view)
+                    || shell.pending.is_some()
+                    || shell.palette_pending.is_some()
+                    || shell.passage_pending
+                {
+                    return;
+                }
+                shell.request += 1;
+                shell.passage_pending = true;
+                shell.passage_error = None;
+                cx.emit(SettingsUpdate {
+                    request: shell.request,
+                    change: SettingsChange::Passage(event.0.clone()),
+                });
+            },
+        ));
+    }
+
+    pub(crate) fn passages_saved(
+        &mut self,
+        request: u64,
+        result: Result<PassageSettings, String>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.request != request || !self.passage_pending {
+            return false;
+        }
+        self.passage_pending = false;
+        match result {
+            Ok(passages) => {
+                self.passages = passages;
+                self.passage_error = None;
+            }
+            Err(error) => self.passage_error = Some(error),
+        }
+        self.refresh_more(cx);
+        cx.notify();
+        true
     }
 
     pub(crate) fn goal_saved(
@@ -206,6 +276,7 @@ impl Shell {
             self.more = None;
             self.more_subscription = None;
             self.palette_subscription = None;
+            self.passage_subscription = None;
             self.selected = destination;
             if destination == Destination::More {
                 self.mount_more(cx);
@@ -412,10 +483,14 @@ impl Render for Shell {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use gpui::{KeyDownEvent, Keystroke, TestAppContext, point, size};
     use std::{cell::Cell, rc::Rc};
+
+    pub(crate) fn mounted_more(shell: &Shell) -> Entity<super::super::more::More> {
+        shell.more.clone().unwrap()
+    }
 
     fn assert_navbar_entry_reveals(page: &str, reverse: bool, cx: &mut TestAppContext) {
         let (shell, cx) =
@@ -431,6 +506,8 @@ mod tests {
                 cx.simulate_keystrokes("down down enter");
             } else if page == "about" {
                 cx.simulate_keystrokes("down down down down down down down enter");
+            } else if page == "passages" {
+                cx.simulate_keystrokes("down down down down enter");
             }
         }
         let first = cx.update(|window, cx| window.focused(cx).unwrap());
@@ -440,6 +517,7 @@ mod tests {
             "goal" => ("more-back", "goal-masculine", 2),
             "theme" => ("more-back", "theme-amber", 6),
             "about" => ("more-back", "about-port-repository", 6),
+            "passages" => ("more-back", "passage-5", 8),
             _ => unreachable!(),
         };
         for _ in 0..steps {
@@ -504,6 +582,8 @@ mod tests {
                 shell.read_with(cx, |shell, _| shell.palette_pending),
                 Some(Palette::Amber)
             );
+        } else if reverse && page == "passages" {
+            assert!(shell.read_with(cx, |shell, _| shell.passage_pending));
         } else if reverse && page == "goal" {
             assert_eq!(
                 shell.read_with(cx, |shell, _| shell.pending),
@@ -569,6 +649,75 @@ mod tests {
     #[gpui::test]
     fn navbar_tab_entry_reveals_prescrolled_about_on_reverse_boundary(cx: &mut TestAppContext) {
         assert_navbar_entry_reveals("about", true, cx);
+    }
+
+    #[gpui::test]
+    fn navbar_tab_entry_reveals_prescrolled_passages_without_movement(cx: &mut TestAppContext) {
+        assert_navbar_entry_reveals("passages", false, cx);
+    }
+
+    #[gpui::test]
+    fn navbar_tab_entry_reveals_prescrolled_passages_on_reverse_boundary(cx: &mut TestAppContext) {
+        assert_navbar_entry_reveals("passages", true, cx);
+    }
+
+    #[gpui::test]
+    fn custom_editor_focus_selection_and_draft_survive_palette_and_rail_resize(
+        cx: &mut TestAppContext,
+    ) {
+        use gpui::EntityInputHandler;
+        let (shell, cx) =
+            cx.add_window_view(|window, cx| Shell::new(Destination::More, window, cx));
+        cx.simulate_resize(size(px(599.), px(480.)));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("tab tab tab tab tab down down down down enter down down down down enter down down enter");
+        cx.update(|_, cx| {
+            shell.update(cx, |s, cx| {
+                assert!(s.passages_saved(
+                    1,
+                    Ok(PassageSettings {
+                        source: crate::passages::PassageSource::Custom,
+                        ..Default::default()
+                    }),
+                    cx
+                ));
+            })
+        });
+        cx.simulate_keystrokes("tab");
+        cx.simulate_input("draft 声 e\u{301} 🎵\nline");
+        cx.simulate_keystrokes("ctrl-home shift-right shift-right");
+        let editor = shell.read_with(cx, |s, cx| {
+            super::super::more::tests::mounted_editor(s.more.as_ref().unwrap().read(cx))
+        });
+        let selected = cx.update(|window, cx| {
+            editor.update(cx, |i, cx| {
+                i.selected_text_range(false, window, cx).unwrap()
+            })
+        });
+        let focus = cx.update(|window, cx| window.focused(cx).unwrap());
+        for width in [600., 320., 1200., 599.] {
+            cx.update(|_, cx| shell.update(cx, |s, cx| s.set_palette(Palette::Ocean, cx)));
+            cx.simulate_resize(size(px(width), px(400.)));
+            cx.run_until_parked();
+            let bounds = cx.debug_bounds("passage-editor").unwrap();
+            let viewport = cx.debug_bounds("more-scroll").unwrap();
+            assert!(
+                bounds.top() >= viewport.top() && bounds.bottom() <= viewport.bottom(),
+                "{width}: {bounds:?} {viewport:?}"
+            );
+            assert!(cx.update(|window, _| focus.is_focused(window)));
+            let current = cx.update(|window, cx| {
+                editor.update(cx, |i, cx| {
+                    i.selected_text_range(false, window, cx).unwrap()
+                })
+            });
+            assert_eq!(current.range, selected.range);
+            assert_eq!(current.reversed, selected.reversed);
+            assert_eq!(
+                editor.read_with(cx, |i, _| i.content.to_string()),
+                "draft 声 e\u{301} 🎵\nline"
+            );
+        }
     }
 
     #[gpui::test]

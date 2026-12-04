@@ -8,6 +8,7 @@ use crate::{
         theme::{ThemeRole, ThemeScheme},
     },
     navigation::{Destination, appearance_mode},
+    passages::{PassageChange, PassageSettings},
     preferences::{ConfigStore, Snapshot, VoicePreference},
 };
 use gpui::{
@@ -28,6 +29,7 @@ pub struct AppRoot {
     store: Option<ConfigStore>,
     selected_goal: Option<VoicePreference>,
     palette: Palette,
+    passages: PassageSettings,
     generation: u64,
     saving: bool,
     task: Option<Task<()>>,
@@ -53,6 +55,7 @@ impl AppRoot {
             store,
             selected_goal: None,
             palette: Palette::default(),
+            passages: PassageSettings::default(),
             generation: 0,
             saving: false,
             task: None,
@@ -71,6 +74,10 @@ impl AppRoot {
 
     pub fn selected_palette(&self) -> Palette {
         self.palette
+    }
+
+    pub fn selected_passages(&self) -> &PassageSettings {
+        &self.passages
     }
 
     fn load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -92,6 +99,7 @@ impl AppRoot {
                     Ok((store, snapshot)) => {
                         root.store = Some(store);
                         root.palette = snapshot.theme_palette;
+                        root.passages = snapshot.passages.clone();
                         if snapshot.has_completed_onboarding() {
                             root.show_shell(snapshot.effective_preference(), window, cx);
                         } else {
@@ -132,6 +140,7 @@ impl AppRoot {
             let mut shell = Shell::new(Destination::default(), window, cx);
             shell.set_goal(preference, cx);
             shell.set_palette(self.palette, cx);
+            shell.set_passages(self.passages.clone(), cx);
             shell
         });
         self.finish_subscription = Some(cx.subscribe_in(
@@ -163,14 +172,24 @@ impl AppRoot {
         };
         let shell_id = shell.entity_id();
         let request = event.request;
-        let change = event.change;
+        let change = event.change.clone();
         self.saving = true;
         self.generation += 1;
         let generation = self.generation;
+        let work_change = change.clone();
         let work = cx.background_executor().spawn(async move {
-            match change {
+            match work_change {
                 SettingsChange::Goal(preference) => store.update_preference(preference),
                 SettingsChange::Palette(palette) => store.update_palette(palette),
+                SettingsChange::Passage(PassageChange::Source(source)) => {
+                    store.update_passage_source(source)
+                }
+                SettingsChange::Passage(PassageChange::OfficialIndex(index)) => {
+                    store.update_passage_index(index)
+                }
+                SettingsChange::Passage(PassageChange::CustomText(text)) => {
+                    store.update_passage_custom(&text)
+                }
             }
         });
         self.task = Some(cx.spawn_in(window, async move |root, cx| {
@@ -193,15 +212,20 @@ impl AppRoot {
                     SettingsChange::Palette(_) => {
                         shell.palette_saved(request, result.map(|s| s.theme_palette), cx)
                     }
+                    SettingsChange::Passage(_) => {
+                        shell.passages_saved(request, result.map(|s| s.passages), cx)
+                    }
                 });
                 if accepted {
                     root.saving = false;
                     if let Some(snapshot) = confirmed {
                         root.selected_goal = Some(snapshot.effective_preference());
                         root.palette = snapshot.theme_palette;
+                        root.passages = snapshot.passages.clone();
                         shell.update(cx, |shell, cx| {
                             shell.set_goal(snapshot.effective_preference(), cx);
                             shell.set_palette(snapshot.theme_palette, cx);
+                            shell.set_passages(snapshot.passages.clone(), cx);
                         });
                     }
                     cx.notify();
@@ -239,6 +263,7 @@ impl AppRoot {
                 match result {
                     Ok(snapshot) => {
                         root.palette = snapshot.theme_palette;
+                        root.passages = snapshot.passages.clone();
                         root.show_shell(snapshot.effective_preference(), window, cx);
                     }
                     Err(error) => {
@@ -311,6 +336,197 @@ impl Render for AppRoot {
 mod tests {
     use super::*;
     use gpui::{TestAppContext, size};
+
+    #[gpui::test]
+    fn passages_real_route_source_editor_save_restart_and_failure(cx: &mut TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        let store = ConfigStore::new(directory.path().join("private/preferences.json"));
+        store.complete(VoicePreference::Feminine).unwrap();
+        let (root, cx) =
+            cx.add_window_view(|window, cx| AppRoot::with_store(store.clone(), window, cx));
+        cx.simulate_resize(size(px(640.), px(1000.)));
+        cx.run_until_parked();
+        for id in ["nav_more", "more-settings", "settings-passages"] {
+            let bounds = cx.debug_bounds(id).unwrap();
+            cx.simulate_click(bounds.center(), Default::default());
+        }
+        for (index, id) in super::super::passages::ROW_IDS.into_iter().enumerate() {
+            let bounds = cx.debug_bounds(id).expect("official passage row");
+            cx.simulate_click(bounds.center(), Default::default());
+            cx.run_until_parked();
+            assert_eq!(store.load().unwrap().passages.official_index, index);
+        }
+        let bounds = cx.debug_bounds("passage-custom").unwrap();
+        cx.simulate_click(bounds.center(), Default::default());
+        cx.run_until_parked();
+        assert_eq!(
+            store.load().unwrap().passages.source,
+            crate::passages::PassageSource::Custom
+        );
+        let editor = cx.debug_bounds("passage-editor").unwrap();
+        cx.simulate_click(editor.center(), Default::default());
+        cx.simulate_input("  声 🎵\nsecond  ");
+        assert_eq!(store.load().unwrap().passages.custom_text, "");
+        let save = cx.debug_bounds("passage-save").unwrap();
+        cx.simulate_click(save.center(), Default::default());
+        cx.run_until_parked();
+        assert_eq!(store.load().unwrap().passages.custom_text, "声 🎵\nsecond");
+        assert!(cx.debug_bounds("passage-saved").is_some());
+        assert_eq!(
+            root.read_with(cx, |r, _| r.selected_passages().custom_text.clone()),
+            "声 🎵\nsecond"
+        );
+        cx.simulate_click(editor.center(), Default::default());
+        cx.simulate_keystrokes("ctrl-a");
+        cx.simulate_input("  captured 声  ");
+        let more_entity = root.read_with(cx, |r, cx| match &r.page {
+            Page::Shell(s) => crate::ui::shell::tests::mounted_more(s.read(cx)),
+            _ => panic!("shell mounted"),
+        });
+        let input_entity =
+            more_entity.read_with(cx, |m, _| crate::ui::more::tests::mounted_editor(m));
+        let editor_focus = cx.update(|window, cx| window.focused(cx).unwrap());
+        cx.update(|window, cx| {
+            keys_without_parking(window, cx, "tab enter shift-tab end");
+        });
+        cx.update(|window, cx| {
+            assert!(
+                editor_focus.is_focused(window),
+                "pending edits return to the editor"
+            );
+            keys_without_parking(window, cx, "backspace backspace backspace");
+        });
+        assert!(root.read_with(cx, |r, _| r.saving));
+        assert_eq!(
+            input_entity.read_with(cx, |i, _| i.content.to_string()),
+            "  captured "
+        );
+        cx.run_until_parked();
+        assert_eq!(store.load().unwrap().passages.custom_text, "captured 声");
+        assert_eq!(
+            input_entity.read_with(cx, |i, _| i.content.to_string()),
+            "  captured "
+        );
+        assert!(
+            !more_entity.read_with(cx, crate::ui::more::tests::saved_status),
+            "a newer draft is not the captured save"
+        );
+        cx.simulate_keystrokes("tab enter");
+        cx.run_until_parked();
+        assert_eq!(store.load().unwrap().passages.custom_text, "captured");
+        let confirmed_bytes = std::fs::read(store.path()).unwrap();
+        std::fs::write(store.path(), b"broken").unwrap();
+        cx.simulate_click(editor.center(), Default::default());
+        cx.simulate_input("new");
+        cx.simulate_click(save.center(), Default::default());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("passage-error").is_some());
+        assert_eq!(std::fs::read(store.path()).unwrap(), b"broken");
+        std::fs::write(store.path(), confirmed_bytes).unwrap();
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(more_entity.read_with(cx, |m, _| {
+            crate::ui::more::tests::passage_error(m).is_none()
+        }));
+        assert!(cx.debug_bounds("passage-saved").is_some());
+        let confirmed = store.load().unwrap().passages;
+        let (restarted, cx) =
+            cx.add_window_view(|window, cx| AppRoot::with_store(store.clone(), window, cx));
+        cx.run_until_parked();
+        assert_eq!(
+            restarted.read_with(cx, |r, _| r.selected_passages().clone()),
+            confirmed
+        );
+    }
+
+    #[gpui::test]
+    fn pending_passage_close_releases_root_shell_and_editor(cx: &mut TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        let store = ConfigStore::new(directory.path().join("private/preferences.json"));
+        store.complete(VoicePreference::Feminine).unwrap();
+        store
+            .update_passage_source(crate::passages::PassageSource::Custom)
+            .unwrap();
+        let (root, cx) =
+            cx.add_window_view(|window, cx| AppRoot::with_store(store.clone(), window, cx));
+        cx.simulate_resize(size(px(640.), px(1000.)));
+        cx.run_until_parked();
+        for id in [
+            "nav_more",
+            "more-settings",
+            "settings-passages",
+            "passage-editor",
+        ] {
+            let bounds = cx.debug_bounds(id).unwrap();
+            cx.simulate_click(bounds.center(), Default::default());
+        }
+        cx.simulate_input("closing 声");
+        let (weak_shell, weak_editor) = root.read_with(cx, |r, cx| match &r.page {
+            Page::Shell(s) => {
+                let more = crate::ui::shell::tests::mounted_more(s.read(cx));
+                let editor = crate::ui::more::tests::mounted_editor(more.read(cx));
+                (s.downgrade(), editor.downgrade())
+            }
+            _ => panic!("shell mounted"),
+        });
+        cx.update(|window, cx| keys_without_parking(window, cx, "tab enter"));
+        assert!(root.read_with(cx, |r, _| r.saving));
+        let weak_root = root.downgrade();
+        cx.update(|window, _| window.remove_window());
+        drop(root);
+        cx.run_until_parked();
+        cx.cx.update(|_| {});
+        assert!(weak_root.upgrade().is_none());
+        assert!(weak_shell.upgrade().is_none());
+        assert!(weak_editor.upgrade().is_none());
+    }
+
+    #[gpui::test]
+    fn pending_passage_nav_away_confirms_without_reopening_or_refocusing(cx: &mut TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        let store = ConfigStore::new(directory.path().join("private/preferences.json"));
+        store.complete(VoicePreference::Feminine).unwrap();
+        store
+            .update_passage_source(crate::passages::PassageSource::Custom)
+            .unwrap();
+        let (root, cx) =
+            cx.add_window_view(|window, cx| AppRoot::with_store(store.clone(), window, cx));
+        cx.simulate_resize(size(px(640.), px(1000.)));
+        cx.run_until_parked();
+        for id in [
+            "nav_more",
+            "more-settings",
+            "settings-passages",
+            "passage-editor",
+        ] {
+            let bounds = cx.debug_bounds(id).unwrap();
+            cx.simulate_click(bounds.center(), Default::default());
+        }
+        cx.simulate_input("departing 声");
+        let weak_more = root.read_with(cx, |r, cx| match &r.page {
+            Page::Shell(s) => crate::ui::shell::tests::mounted_more(s.read(cx)).downgrade(),
+            _ => panic!("shell mounted"),
+        });
+        cx.update(|window, cx| keys_without_parking(window, cx, "tab enter"));
+        assert!(root.read_with(cx, |r, _| r.saving));
+        cx.update(|window, cx| {
+            keys_without_parking(
+                window,
+                cx,
+                "shift-tab shift-tab shift-tab shift-tab shift-tab up up up enter",
+            )
+        });
+        let nav_focus = cx.update(|window, cx| window.focused(cx).unwrap());
+        cx.run_until_parked();
+        assert!(cx.update(|window, _| nav_focus.is_focused(window)));
+        assert_eq!(store.load().unwrap().passages.custom_text, "departing 声");
+        assert_eq!(
+            root.read_with(cx, |r, _| r.selected_passages().custom_text.clone()),
+            "departing 声"
+        );
+        cx.cx.update(|_| {});
+        assert!(weak_more.upgrade().is_none());
+    }
 
     fn keys_without_parking(window: &mut Window, cx: &mut gpui::App, keys: &str) {
         for key in keys.split_whitespace() {

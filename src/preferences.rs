@@ -1,4 +1,5 @@
 use crate::design::palette::Palette;
+use crate::passages::{PassageSettings, PassageSource, trim_passage};
 use std::{
     fs::{self, DirBuilder, File, OpenOptions},
     io::{self, Read, Write},
@@ -42,6 +43,7 @@ pub struct Snapshot {
     pub voice_preference: Option<VoicePreference>,
     pub onboarding_completed_version: u64,
     pub theme_palette: Palette,
+    pub passages: PassageSettings,
 }
 
 impl Snapshot {
@@ -239,6 +241,31 @@ impl ConfigStore {
             voice_preference: VoicePreference::from_raw(raw),
             onboarding_completed_version: version,
             theme_palette: Palette::from_storage_id(palette),
+            passages: PassageSettings {
+                source: PassageSource::from_raw(match object.get("passage_source") {
+                    None => None,
+                    Some(value) => Some(
+                        value
+                            .as_str()
+                            .ok_or_else(|| io::Error::other("passage source must be a string"))?,
+                    ),
+                }),
+                official_index: match object.get("passage_official_index") {
+                    None => 0,
+                    Some(value) => match (value.as_i64(), value.as_u64()) {
+                        (Some(index), _) => index.clamp(0, 5) as usize,
+                        (_, Some(index)) => index.min(5) as usize,
+                        _ => return Err(io::Error::other("passage index must be an integer")),
+                    },
+                },
+                custom_text: match object.get("passage_custom_text") {
+                    None => String::new(),
+                    Some(value) => value
+                        .as_str()
+                        .ok_or_else(|| io::Error::other("custom passage must be a string"))?
+                        .to_owned(),
+                },
+            },
         })
     }
 
@@ -273,6 +300,32 @@ impl ConfigStore {
     pub fn update_palette(&self, palette: Palette) -> io::Result<Snapshot> {
         self.write_document(
             |document| document["theme_palette"] = palette.storage_id().into(),
+            |parent| {
+                OpenOptions::new()
+                    .read(true)
+                    .custom_flags(libc::O_DIRECTORY)
+                    .open(parent)?
+                    .sync_all()
+            },
+        )
+    }
+
+    pub fn update_passage_source(&self, source: PassageSource) -> io::Result<Snapshot> {
+        self.write_passage_field("passage_source", source.raw_value().into())
+    }
+
+    pub fn update_passage_index(&self, index: usize) -> io::Result<Snapshot> {
+        self.write_passage_field("passage_official_index", index.min(5).into())
+    }
+
+    pub fn update_passage_custom(&self, text: &str) -> io::Result<Snapshot> {
+        self.write_passage_field("passage_custom_text", trim_passage(text).into())
+    }
+
+    fn write_passage_field(&self, key: &str, value: serde_json::Value) -> io::Result<Snapshot> {
+        // android's separate passage_preferences keys share the private desktop document namespace
+        self.write_document(
+            |document| document[key] = value,
             |parent| {
                 OpenOptions::new()
                     .read(true)

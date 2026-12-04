@@ -3,6 +3,7 @@ pub mod audio;
 pub mod core;
 pub mod design;
 pub mod navigation;
+pub mod passages;
 pub mod preferences;
 pub mod recording;
 pub mod result;
