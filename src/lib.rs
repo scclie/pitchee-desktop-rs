@@ -1,3 +1,4 @@
+pub mod advanced;
 pub mod assets;
 pub mod audio;
 pub mod core;

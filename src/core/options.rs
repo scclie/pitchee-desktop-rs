@@ -75,7 +75,7 @@ impl AnalyzerOptions {
         {
             return Err(OptionsError::Frequency);
         }
-        if max_f0_hz - min_f0_hz < 20.0 {
+        if max_f0_hz < min_f0_hz + 20.0 {
             return Err(OptionsError::FrequencyGap);
         }
         if !min_confidence.is_finite() || !(0.3..=0.99).contains(&min_confidence) {

@@ -1,0 +1,36 @@
+{
+  "pin": "28d5bc57c3461da79d778c4376b5eb223ba5faae",
+  "sources": [
+    {"path": "app/src/main/java/io/rovly/pitchee/data/preferences/CorePreferences.kt", "lines": "15-80", "sha256": "ca2cac19b99382b196d2a38ee40909c736538a7744f9501bdbc2bd4ca4baec79"},
+    {"path": "app/src/main/java/io/rovly/pitchee/data/preferences/PitchDisplayPreferences.kt", "lines": "6-91", "sha256": "283da69b9959c6b77d27cf965b8bf141d02aea097b3ad5c8dd4f2901d746ca94"},
+    {"path": "app/src/main/java/io/rovly/pitchee/feature/settings/SettingsScreen.kt", "lines": "82-94,350-479", "sha256": "39745279b68d60ce309108ab2968c78c6d39ee4c42991e5561b1ee3a29acd608"},
+    {"path": "app/src/main/java/space/pitchee/core/PitcheeAnalyzer.kt", "lines": "175-194", "sha256": "fe8796b23327c218216c7bbf881f966f96fd68774115f43b798c5fa46ad2ba33"}
+  ],
+  "namespaces": {
+    "core_preferences": {"threads": "core_threads", "min_f0_hz": "core_min_f0_hz", "max_f0_hz": "core_max_f0_hz", "min_confidence": "core_min_confidence"},
+    "pitch_display_preferences": {"style": "pitch_chart_style", "gap_ms_v2": "pitch_gap_ms_v2", "f0_sample_rate": "pitch_f0_sample_rate", "update_fps": "pitch_update_fps"}
+  },
+  "contract": {
+    "defaults": {"min": 75, "max": 350, "confidence": 0.9, "gap": 200, "rate": 30, "style": "CURVE"},
+    "thread_default": "max(1,floor(processors*3/4)), overflow-safe then getter capped to 1..min(processors,8), zero treated as one",
+    "getter_min": [50,980], "getter_max": [70,1000], "setter_frequency": [50,1000], "confidence": [0.3,0.99],
+    "threshold": "getter max raised to getter min + 20 using f32 addition only for native options",
+    "style_ids": ["CURVE","DOTS"], "unknown_style": "CURVE",
+    "gap": [50,1000], "ignored_old_gap": "gap_ms",
+    "rate": [20,60],
+    "sensitivity": "1000 - clamp(position,0,1)*950 in f32, nonnegative Kotlin roundToInt ties toward positive infinity",
+    "inverse": "clamp((1000-gap)/950,0,1)",
+    "migration": "Android reads migrate update_fps only if f0_sample_rate absent; desktop effective fallback never writes on read, explicit rate update/reset remove alias, unrelated writes preserve it",
+    "reset": "remove recognized core keys, current gap, current rate and rate alias only; preserve style, ignored old gap, unrelated and unknown fields",
+    "validation": "desktop rejects bad JSON types and nonfinite numeric input with recoverable errors"
+  },
+  "cases": [
+    {"raw": {}, "processors": 4, "core": [3,75,350,0.9], "native_max": 350, "pitch": ["CURVE",200,30]},
+    {"raw": {"core_threads": 99,"core_min_f0_hz": 1000,"core_max_f0_hz": 50,"core_min_confidence": 2,"pitch_chart_style": "DOTS","pitch_gap_ms_v2": 1,"pitch_f0_sample_rate": 100}, "processors": 2, "core": [2,980,70,0.99], "native_max": 1000, "pitch": ["DOTS",50,60]},
+    {"raw": {"core_threads": -5,"core_min_f0_hz": -1,"core_max_f0_hz": 2000,"core_min_confidence": -1,"pitch_chart_style": "future","pitch_gap_ms_v2": 2000,"pitch_update_fps": 10}, "processors": 64, "core": [1,50,1000,0.3], "native_max": 1000, "pitch": ["CURVE",1000,20]},
+    {"raw": {"pitch_gap_ms": 50,"gap_ms": 50,"pitch_update_fps": 59}, "processors": 0, "core": [1,75,350,0.9], "native_max": 350, "pitch": ["CURVE",200,59]},
+    {"raw": {"pitch_f0_sample_rate": 24,"pitch_update_fps": "ignored"}, "processors": 1, "core": [1,75,350,0.9], "native_max": 350, "pitch": ["CURVE",200,24]}
+  ],
+  "sensitivity_cases": [[-1,1000],[0,1000],[0.25,763],[0.5,525],[0.75,288],[1,50],[2,50]],
+  "inverse_cases": [[-9223372036854775808,1],[50,1],[525,0.5],[1000,0],[9223372036854775807,0]]
+}

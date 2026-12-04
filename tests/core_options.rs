@@ -4,6 +4,16 @@ use pitchee_desktop_rs::{
 };
 
 #[test]
+fn source_f32_addition_boundary_accepts_exact_gap_and_rejects_previous_float() {
+    let min = 50.000_004_f32;
+    let max = min + 20.0;
+    assert!(max - min < 20.0);
+    assert!(AnalyzerOptions::new(1, min, max, 0.9).is_ok());
+    let below = f32::from_bits(max.to_bits() - 1);
+    assert!(AnalyzerOptions::new(1, min, below, 0.9).is_err());
+}
+
+#[test]
 fn profiles_map_explicit_goals_and_json_names() {
     assert_eq!(
         ScoreProfile::from(VoicePreference::Feminine),

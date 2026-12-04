@@ -1,3 +1,4 @@
+use crate::advanced::{AdvancedSettings, AdvancedUpdate, host_processors};
 use crate::design::palette::Palette;
 use crate::passages::{PassageSettings, PassageSource, trim_passage};
 use std::{
@@ -53,6 +54,7 @@ pub struct Snapshot {
     pub onboarding_completed_version: u64,
     pub theme_palette: Palette,
     pub passages: PassageSettings,
+    pub advanced: AdvancedSettings,
 }
 
 impl Snapshot {
@@ -79,13 +81,20 @@ pub fn config_path(xdg: Option<&Path>, home: Option<&Path>) -> io::Result<PathBu
 #[derive(Clone, Debug)]
 pub struct ConfigStore {
     path: PathBuf,
+    processors: usize,
     pending_directory_parents: Arc<Mutex<Vec<PathBuf>>>,
 }
 
 impl ConfigStore {
     pub fn new(path: PathBuf) -> Self {
+        Self::with_processors(path, host_processors())
+    }
+
+    /// fixes the processor policy for defaults and updates without host discovery
+    pub fn with_processors(path: PathBuf, processors: usize) -> Self {
         Self {
             path,
+            processors,
             pending_directory_parents: Arc::new(Mutex::new(Vec::new())),
         }
     }
@@ -180,17 +189,15 @@ impl ConfigStore {
     pub fn load(&self) -> io::Result<Snapshot> {
         let directory = match self.directory() {
             Ok(directory) => directory,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Snapshot::default()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return self.snapshot(&serde_json::json!({}));
+            }
             Err(error) => return Err(error),
         };
-        Self::load_file(&self.anchored_path(&directory)?)
+        self.snapshot(&self.load_document(&self.anchored_path(&directory)?)?)
     }
 
-    fn load_file(path: &Path) -> io::Result<Snapshot> {
-        Self::snapshot(&Self::load_document(path)?)
-    }
-
-    fn load_document(path: &Path) -> io::Result<serde_json::Value> {
+    fn load_document(&self, path: &Path) -> io::Result<serde_json::Value> {
         let mut file = match OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -216,11 +223,11 @@ impl ConfigStore {
         file.read_to_end(&mut bytes)?;
         let value: serde_json::Value = serde_json::from_slice(&bytes)
             .map_err(|_| io::Error::other("voice preferences contain invalid json"))?;
-        Self::snapshot(&value)?;
+        self.snapshot(&value)?;
         Ok(value)
     }
 
-    fn snapshot(value: &serde_json::Value) -> io::Result<Snapshot> {
+    fn snapshot(&self, value: &serde_json::Value) -> io::Result<Snapshot> {
         let object = value
             .as_object()
             .ok_or_else(|| io::Error::other("voice preferences must be a json object"))?;
@@ -247,6 +254,7 @@ impl ConfigStore {
             ),
         };
         Ok(Snapshot {
+            advanced: AdvancedSettings::from_document(value, self.processors)?,
             voice_preference: VoicePreference::from_raw(raw),
             onboarding_completed_version: version,
             theme_palette: Palette::from_storage_id(palette),
@@ -319,6 +327,20 @@ impl ConfigStore {
         )
     }
 
+    pub fn update_advanced(&self, update: AdvancedUpdate) -> io::Result<Snapshot> {
+        let update = update.normalized(self.processors)?;
+        self.write_document(
+            |document| update.apply(document),
+            |parent| {
+                OpenOptions::new()
+                    .read(true)
+                    .custom_flags(libc::O_DIRECTORY)
+                    .open(parent)?
+                    .sync_all()
+            },
+        )
+    }
+
     pub fn update_passage_source(&self, source: PassageSource) -> io::Result<Snapshot> {
         self.write_passage_field("passage_source", source.raw_value().into())
     }
@@ -376,7 +398,7 @@ impl ConfigStore {
         let directory = self.directory()?;
         let path = self.anchored_path(&directory)?;
         // retry must never replace a corrupt or unsafe existing preference file
-        let mut document = Self::load_document(&path)?;
+        let mut document = self.load_document(&path)?;
         update(&mut document);
         // only entries created by this store need a parent sync and failures remain pending
         while let Some(parent) = pending_parents.last() {
@@ -396,7 +418,7 @@ impl ConfigStore {
                 "preferences replaced but directory sync failed: {error}"
             ))
         })?;
-        Self::snapshot(&document)
+        self.snapshot(&document)
     }
 }
 
