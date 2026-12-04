@@ -3,6 +3,7 @@ use crate::{
     assets::Icon,
     design::{
         colors::*,
+        palette::Palette,
         theme::{ThemeRole, ThemeScheme},
         typography::*,
     },
@@ -80,6 +81,85 @@ pub(super) fn menu_card(page: SettingsPage, glyph: Icon, tint: Rgba, scheme: &Th
             21.,
             gpui::rgba(scheme.color(ThemeRole::OnSurfaceVariant).to_rgba()),
         ))
+}
+
+pub(super) const PALETTES: [(Palette, &str, &str); 6] = [
+    (Palette::Coral, "Coral", "theme-coral"),
+    (Palette::Rose, "Rose", "theme-rose"),
+    (Palette::Ocean, "Sea Glass", "theme-ocean"),
+    (Palette::Forest, "Forest", "theme-forest"),
+    (Palette::Indigo, "Indigo", "theme-indigo"),
+    (Palette::Amber, "Amber", "theme-amber"),
+];
+
+pub(super) fn palette_swatches(palette: Palette) -> [Argb; 3] {
+    let seeds = palette.colors();
+    // previews always use light seeds even when the current appearance is dark
+    [
+        seeds.light_primary,
+        seeds.light_secondary,
+        seeds.light_tertiary,
+    ]
+}
+
+pub(super) fn palette_card(
+    palette: Palette,
+    label: &'static str,
+    selected: bool,
+    scheme: &ThemeScheme,
+) -> Div {
+    let mut swatches = div().flex().gap(px(6.)).flex_none();
+    for (index, seed) in palette_swatches(palette).into_iter().enumerate() {
+        swatches = swatches.child(
+            div()
+                .id((palette.storage_id(), index))
+                .debug_selector(move || format!("{}-swatch-{index}", palette.storage_id()))
+                .size(px(26.))
+                .flex_none()
+                .rounded_full()
+                .bg(gpui::rgba(seed.to_rgba())),
+        );
+    }
+    let mut row = div()
+        .w_full()
+        .flex_none()
+        .rounded(px(28.))
+        .text_color(gpui::rgba(
+            scheme
+                .color(if selected {
+                    ThemeRole::OnPrimaryContainer
+                } else {
+                    ThemeRole::OnSurface
+                })
+                .to_rgba(),
+        ))
+        .bg(gpui::rgba(
+            scheme
+                .color(if selected {
+                    ThemeRole::PrimaryContainer
+                } else {
+                    ThemeRole::SurfaceContainerLow
+                })
+                .to_rgba(),
+        ))
+        .px(px(18.))
+        .py(px(16.))
+        .flex()
+        .items_center()
+        .child(swatches.mr(px(16.)))
+        .child(
+            text(label, TITLE_MEDIUM, FontWeight::BOLD)
+                .flex_1()
+                .min_w(px(0.)),
+        );
+    if selected {
+        row = row.child(icon(
+            Icon::Check,
+            22.,
+            gpui::rgba(scheme.color(ThemeRole::Primary).to_rgba()),
+        ));
+    }
+    row
 }
 
 pub(super) struct GoalStyle {
@@ -236,6 +316,50 @@ pub(super) fn goal_card(style: &GoalStyle, selected: bool, scheme: &ThemeScheme)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn source_fixture_drives_labels_light_swatches_and_selected_roles_in_both_modes() {
+        use crate::design::theme::ThemeMode;
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../tests/fixtures/android_theme_selector.json"
+        ))
+        .unwrap();
+        for ((palette, label, _), source) in PALETTES
+            .into_iter()
+            .zip(fixture["rows"].as_array().unwrap())
+        {
+            assert_eq!(palette.storage_id(), source[0].as_str().unwrap());
+            assert_eq!(label, source[1].as_str().unwrap());
+            for (color, source) in palette_swatches(palette)
+                .into_iter()
+                .zip(source.as_array().unwrap().iter().skip(2))
+            {
+                assert_eq!(format!("{:08X}", color.to_argb()), source.as_str().unwrap());
+            }
+            for mode in [ThemeMode::Light, ThemeMode::Dark] {
+                let scheme = ThemeScheme::new(palette, mode);
+                for (selected, role) in [
+                    (true, ThemeRole::PrimaryContainer),
+                    (false, ThemeRole::SurfaceContainerLow),
+                ] {
+                    let mut card = palette_card(palette, label, selected, &scheme);
+                    assert_eq!(
+                        card.style().background,
+                        Some(gpui::rgba(scheme.color(role).to_rgba()).into())
+                    );
+                    let content = if selected {
+                        ThemeRole::OnPrimaryContainer
+                    } else {
+                        ThemeRole::OnSurface
+                    };
+                    assert_eq!(
+                        card.style().text.as_ref().and_then(|text| text.color),
+                        Some(gpui::rgba(scheme.color(content).to_rgba()).into())
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn source_fixture_drives_distinct_goal_copy_curves_icons_and_menu_roles() {

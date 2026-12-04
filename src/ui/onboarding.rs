@@ -24,6 +24,7 @@ pub const CHOICES: [(&str, &str); 2] = [
 pub struct FinishSetup(pub VoicePreference);
 
 pub struct Onboarding {
+    palette: Palette,
     selected: Option<VoicePreference>,
     saving: bool,
     error: Option<String>,
@@ -40,6 +41,7 @@ impl Onboarding {
         let root_focus = cx.focus_handle().tab_index(-1).tab_stop(false);
         root_focus.focus(window);
         Self {
+            palette: Palette::default(),
             selected: None,
             saving: false,
             error: None,
@@ -54,6 +56,15 @@ impl Onboarding {
 
     pub fn selected_preference(&self) -> Option<VoicePreference> {
         self.selected
+    }
+
+    pub fn palette(&self) -> Palette {
+        self.palette
+    }
+
+    pub(crate) fn set_palette(&mut self, palette: Palette, cx: &mut Context<Self>) {
+        self.palette = palette;
+        cx.notify();
     }
 
     pub(crate) fn set_saving(&mut self, saving: bool, cx: &mut Context<Self>) {
@@ -143,7 +154,7 @@ fn text(content: &'static str, style: TypeStyle, bold: bool) -> gpui::Div {
 
 impl Render for Onboarding {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let scheme = ThemeScheme::new(Palette::Coral, appearance_mode(window.appearance()));
+        let scheme = ThemeScheme::new(self.palette, appearance_mode(window.appearance()));
         let color = |role| rgba(scheme.color(role).to_rgba());
         let mut body = div()
             .id("onboarding-body")

@@ -1,0 +1,27 @@
+{
+  "source": "28d5bc57c3461da79d778c4376b5eb223ba5faae",
+  "selector": "SettingsScreen.kt:956-1009",
+  "controller": "PitcheeThemes.kt:98-132",
+  "labels": "values-en/strings.xml:8-13",
+  "source_files": [
+    ["app/src/main/java/io/rovly/pitchee/feature/settings/SettingsScreen.kt", "39745279b68d60ce309108ab2968c78c6d39ee4c42991e5561b1ee3a29acd608"],
+    ["app/src/main/java/io/rovly/pitchee/ui/theme/PitcheeThemes.kt", "31d6cf2c56d9d7ba3749a8d1a282136e7d24c69dae204f999bfbec072bf43909"],
+    ["app/src/main/res/values-en/strings.xml", "2c67bfe8b99fc2f191561626b37b948fa6afe0e91c671724c8123cb589bba0cc"]
+  ],
+  "rows": [
+    ["coral", "Coral", "FFD96A3E", "FF3F6C68", "FF745B18"],
+    ["rose", "Rose", "FFA63D64", "FF7B5365", "FF7A5A16"],
+    ["ocean", "Sea Glass", "FF006A6A", "FF3E6374", "FF5D5D00"],
+    ["forest", "Forest", "FF3D6B35", "FF4B6355", "FF735C0F"],
+    ["indigo", "Indigo", "FF4A5AAE", "FF675A81", "FF006A6A"],
+    ["amber", "Amber", "FF805500", "FF735A2E", "FF4E6162"]
+  ],
+  "layout": {"gap":10,"radius":28,"padding":[18,16],"swatch":26,"swatch_gap":6,"label_gap":16,"check":22,"heading_gap":24,"title_size":16,"title_line":24},
+  "selected_role":"PrimaryContainer",
+  "unselected_role":"SurfaceContainerLow",
+  "check_role":"Primary",
+  "selected_content_role":"OnPrimaryContainer",
+  "unselected_content_role":"OnSurface",
+  "swatch_mode":"light",
+  "same_selection_writes":false
+}

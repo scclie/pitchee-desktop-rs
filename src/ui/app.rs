@@ -1,6 +1,6 @@
 use super::{
     onboarding::{FinishSetup, Onboarding},
-    shell::{GoalUpdate, Shell},
+    shell::{SettingsChange, SettingsUpdate, Shell},
 };
 use crate::{
     design::{
@@ -27,6 +27,7 @@ pub struct AppRoot {
     page: Page,
     store: Option<ConfigStore>,
     selected_goal: Option<VoicePreference>,
+    palette: Palette,
     generation: u64,
     saving: bool,
     task: Option<Task<()>>,
@@ -51,6 +52,7 @@ impl AppRoot {
             page: Page::Loading,
             store,
             selected_goal: None,
+            palette: Palette::default(),
             generation: 0,
             saving: false,
             task: None,
@@ -65,6 +67,10 @@ impl AppRoot {
     // this choice is retained for later native profile wiring and does not alter the analyzer
     pub fn selected_goal(&self) -> Option<VoicePreference> {
         self.selected_goal
+    }
+
+    pub fn selected_palette(&self) -> Palette {
+        self.palette
     }
 
     fn load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -85,10 +91,15 @@ impl AppRoot {
                 match result {
                     Ok((store, snapshot)) => {
                         root.store = Some(store);
+                        root.palette = snapshot.theme_palette;
                         if snapshot.has_completed_onboarding() {
                             root.show_shell(snapshot.effective_preference(), window, cx);
                         } else {
-                            let onboarding = cx.new(|cx| Onboarding::new(window, cx));
+                            let onboarding = cx.new(|cx| {
+                                let mut view = Onboarding::new(window, cx);
+                                view.set_palette(root.palette, cx);
+                                view
+                            });
                             root.finish_subscription = Some(cx.subscribe_in(&onboarding, window, |root, view, event: &FinishSetup, window, cx| {
                                 if matches!(&root.page, Page::Onboarding(current) if current == view) {
                                     root.save(event.0, window, cx);
@@ -120,21 +131,27 @@ impl AppRoot {
         let shell = cx.new(|cx| {
             let mut shell = Shell::new(Destination::default(), window, cx);
             shell.set_goal(preference, cx);
+            shell.set_palette(self.palette, cx);
             shell
         });
         self.finish_subscription = Some(cx.subscribe_in(
             &shell,
             window,
-            |root, shell, event: &GoalUpdate, window, cx| {
+            |root, shell, event: &SettingsUpdate, window, cx| {
                 if matches!(&root.page, Page::Shell(current) if current == shell) {
-                    root.update_goal(event, window, cx);
+                    root.update_settings(event, window, cx);
                 }
             },
         ));
         self.page = Page::Shell(shell);
     }
 
-    fn update_goal(&mut self, event: &GoalUpdate, window: &mut Window, cx: &mut Context<Self>) {
+    fn update_settings(
+        &mut self,
+        event: &SettingsUpdate,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.saving {
             return;
         }
@@ -146,18 +163,18 @@ impl AppRoot {
         };
         let shell_id = shell.entity_id();
         let request = event.request;
-        let preference = event.preference;
+        let change = event.change;
         self.saving = true;
         self.generation += 1;
         let generation = self.generation;
-        let work = cx
-            .background_executor()
-            .spawn(async move { store.update_preference(preference) });
+        let work = cx.background_executor().spawn(async move {
+            match change {
+                SettingsChange::Goal(preference) => store.update_preference(preference),
+                SettingsChange::Palette(palette) => store.update_palette(palette),
+            }
+        });
         self.task = Some(cx.spawn_in(window, async move |root, cx| {
-            let result = work
-                .await
-                .map(|snapshot| snapshot.effective_preference())
-                .map_err(|error| error.to_string());
+            let result = work.await.map_err(|error| error.to_string());
             let _ = root.update_in(cx, |root, _, cx| {
                 if root.generation != generation {
                     return;
@@ -168,11 +185,24 @@ impl AppRoot {
                 if shell.entity_id() != shell_id {
                     return;
                 }
-                let goal = result.as_ref().ok().copied();
-                if shell.update(cx, |shell, cx| shell.goal_saved(request, result, cx)) {
+                let confirmed = result.as_ref().ok().cloned();
+                let accepted = shell.update(cx, |shell, cx| match change {
+                    SettingsChange::Goal(_) => {
+                        shell.goal_saved(request, result.map(|s| s.effective_preference()), cx)
+                    }
+                    SettingsChange::Palette(_) => {
+                        shell.palette_saved(request, result.map(|s| s.theme_palette), cx)
+                    }
+                });
+                if accepted {
                     root.saving = false;
-                    if let Some(goal) = goal {
-                        root.selected_goal = Some(goal);
+                    if let Some(snapshot) = confirmed {
+                        root.selected_goal = Some(snapshot.effective_preference());
+                        root.palette = snapshot.theme_palette;
+                        shell.update(cx, |shell, cx| {
+                            shell.set_goal(snapshot.effective_preference(), cx);
+                            shell.set_palette(snapshot.theme_palette, cx);
+                        });
                     }
                     cx.notify();
                 }
@@ -207,7 +237,10 @@ impl AppRoot {
                 }
                 root.saving = false;
                 match result {
-                    Ok(snapshot) => root.show_shell(snapshot.effective_preference(), window, cx),
+                    Ok(snapshot) => {
+                        root.palette = snapshot.theme_palette;
+                        root.show_shell(snapshot.effective_preference(), window, cx);
+                    }
                     Err(error) => {
                         if let Page::Onboarding(view) = &root.page {
                             view.update(cx, |view, cx| view.save_failed(error.to_string(), cx));
@@ -226,7 +259,7 @@ impl Render for AppRoot {
             Page::Onboarding(view) => div().size_full().child(view.clone()).into_any_element(),
             Page::Shell(view) => div().size_full().child(view.clone()).into_any_element(),
             Page::Loading | Page::LoadError(_) => {
-                let scheme = ThemeScheme::new(Palette::Coral, appearance_mode(window.appearance()));
+                let scheme = ThemeScheme::new(self.palette, appearance_mode(window.appearance()));
                 let mut root = div()
                     .id("startup")
                     .track_focus(&self.focus)
@@ -283,6 +316,245 @@ mod tests {
         for key in keys.split_whitespace() {
             window.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx);
         }
+    }
+
+    #[gpui::test]
+    fn palette_real_selection_roundtrips_all_ids_and_preserves_focus_and_noop(
+        cx: &mut TestAppContext,
+    ) {
+        let directory = tempfile::tempdir().unwrap();
+        let store = ConfigStore::new(
+            directory
+                .path()
+                .join("pitchee-desktop/voice_preferences.json"),
+        );
+        store.complete(VoicePreference::Feminine).unwrap();
+        let (root, cx) =
+            cx.add_window_view(|window, cx| AppRoot::with_store(store.clone(), window, cx));
+        cx.simulate_resize(size(px(640.), px(1000.)));
+        cx.run_until_parked();
+        for id in ["nav_more", "more-settings", "settings-theme"] {
+            let bounds = cx.debug_bounds(id).unwrap();
+            cx.simulate_click(bounds.center(), Default::default());
+        }
+        for (id, palette) in [
+            ("theme-rose", Palette::Rose),
+            ("theme-ocean", Palette::Ocean),
+            ("theme-forest", Palette::Forest),
+            ("theme-indigo", Palette::Indigo),
+            ("theme-amber", Palette::Amber),
+            ("theme-coral", Palette::Coral),
+        ] {
+            let bounds = cx.debug_bounds(id).unwrap();
+            cx.simulate_click(bounds.center(), Default::default());
+            cx.run_until_parked();
+            assert_eq!(root.read_with(cx, |r, _| r.palette), palette);
+            assert_eq!(store.load().unwrap().theme_palette, palette);
+            let confirmed_file = std::fs::File::open(store.path()).unwrap();
+            use std::os::unix::fs::MetadataExt;
+            let inode = confirmed_file.metadata().unwrap().ino();
+            let focused = cx.update(|window, cx| window.focused(cx).unwrap());
+            cx.simulate_keystrokes("enter space");
+            assert!(cx.update(|window, _| focused.is_focused(window)));
+            assert!(!root.read_with(cx, |r, _| r.saving));
+            assert_eq!(std::fs::metadata(store.path()).unwrap().ino(), inode);
+            assert_eq!(
+                root.read_with(cx, |r, cx| match &r.page {
+                    Page::Shell(s) => s.read(cx).palette(),
+                    _ => panic!("shell retained"),
+                }),
+                palette
+            );
+        }
+        cx.simulate_keystrokes("down down enter");
+        cx.run_until_parked();
+        assert_eq!(root.read_with(cx, |r, _| r.palette), Palette::Ocean);
+        let (restarted, cx) =
+            cx.add_window_view(|window, cx| AppRoot::with_store(store.clone(), window, cx));
+        cx.run_until_parked();
+        assert_eq!(restarted.read_with(cx, |r, _| r.palette), Palette::Ocean);
+    }
+
+    #[gpui::test]
+    fn palette_failure_retry_pending_cross_setting_and_discarded_page(cx: &mut TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        let store = ConfigStore::new(
+            directory
+                .path()
+                .join("pitchee-desktop/voice_preferences.json"),
+        );
+        store.complete(VoicePreference::Feminine).unwrap();
+        let (root, cx) =
+            cx.add_window_view(|window, cx| AppRoot::with_store(store.clone(), window, cx));
+        cx.simulate_resize(size(px(640.), px(1000.)));
+        cx.run_until_parked();
+        for id in ["nav_more", "more-settings", "settings-theme"] {
+            let bounds = cx.debug_bounds(id).unwrap();
+            cx.simulate_click(bounds.center(), Default::default());
+        }
+        std::fs::write(store.path(), b"broken").unwrap();
+        cx.simulate_keystrokes("down down down enter");
+        cx.run_until_parked();
+        assert_eq!(root.read_with(cx, |r, _| r.palette), Palette::Coral);
+        assert!(cx.debug_bounds("theme-error").is_some());
+        assert_eq!(std::fs::read(store.path()).unwrap(), b"broken");
+        std::fs::write(
+            store.path(),
+            br#"{"voice_preference":"feminine","onboarding_completed_version":99,"extra":true}"#,
+        )
+        .unwrap();
+        cx.update(|window, cx| {
+            keys_without_parking(window, cx, "enter enter escape down enter down down enter")
+        });
+        assert!(root.read_with(cx, |r, _| r.saving));
+        assert_eq!(root.read_with(cx, |r, _| r.palette), Palette::Coral);
+        cx.run_until_parked();
+        assert_eq!(root.read_with(cx, |r, _| r.palette), Palette::Ocean);
+        assert_eq!(
+            store.load().unwrap().effective_preference(),
+            VoicePreference::Feminine
+        );
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(
+            store.load().unwrap().effective_preference(),
+            VoicePreference::Masculine
+        );
+        assert_eq!(store.load().unwrap().theme_palette, Palette::Ocean);
+        cx.update(|window, cx| {
+            keys_without_parking(window, cx, "up enter escape up enter down down enter")
+        });
+        cx.run_until_parked();
+        assert_eq!(store.load().unwrap().theme_palette, Palette::Ocean);
+        assert_eq!(
+            store.load().unwrap().effective_preference(),
+            VoicePreference::Feminine
+        );
+        cx.simulate_keystrokes("down enter");
+        cx.run_until_parked();
+        assert_eq!(store.load().unwrap().theme_palette, Palette::Ocean);
+        cx.simulate_keystrokes("down enter");
+        cx.run_until_parked();
+        assert_eq!(store.load().unwrap().theme_palette, Palette::Forest);
+        cx.update(|window, cx| keys_without_parking(window, cx, "down enter"));
+        assert!(root.read_with(cx, |r, _| r.saving));
+        cx.update(|window, cx| {
+            keys_without_parking(
+                window,
+                cx,
+                "shift-tab shift-tab shift-tab shift-tab shift-tab shift-tab up up up enter",
+            )
+        });
+        let navigation_focus = cx.update(|window, cx| window.focused(cx).unwrap());
+        cx.run_until_parked();
+        assert_eq!(root.read_with(cx, |r, _| r.palette), Palette::Indigo);
+        assert!(cx.update(|window, _| navigation_focus.is_focused(window)));
+        cx.simulate_keystrokes("down enter");
+        assert!(cx.debug_bounds("nav_pitch").is_some());
+        assert_eq!(store.load().unwrap().onboarding_completed_version, 99);
+    }
+
+    #[gpui::test]
+    fn palette_load_retains_onboarding_and_error_state_without_startup_writes(
+        cx: &mut TestAppContext,
+    ) {
+        let directory = tempfile::tempdir().unwrap();
+        let store = ConfigStore::new(
+            directory
+                .path()
+                .join("pitchee-desktop/voice_preferences.json"),
+        );
+        store.update_palette(Palette::Forest).unwrap();
+        let before = std::fs::read(store.path()).unwrap();
+        let (root, cx) =
+            cx.add_window_view(|window, cx| AppRoot::with_store(store.clone(), window, cx));
+        cx.run_until_parked();
+        assert_eq!(
+            root.read_with(cx, |r, _| r.selected_palette()),
+            Palette::Forest
+        );
+        assert!(root.read_with(cx, |r, _| matches!(r.page, Page::Onboarding(_))));
+        assert_eq!(
+            root.read_with(cx, |r, cx| match &r.page {
+                Page::Onboarding(view) => view.read(cx).palette(),
+                _ => panic!("onboarding retained"),
+            }),
+            Palette::Forest
+        );
+        assert_eq!(std::fs::read(store.path()).unwrap(), before);
+        cx.simulate_resize(size(px(640.), px(720.)));
+        cx.simulate_keystrokes("tab space tab tab enter");
+        cx.run_until_parked();
+        assert!(root.read_with(cx, |r, _| matches!(r.page, Page::Shell(_))));
+        assert_eq!(store.load().unwrap().theme_palette, Palette::Forest);
+        std::fs::write(store.path(), b"broken").unwrap();
+        cx.update(|window, cx| root.update(cx, |r, cx| r.load(window, cx)));
+        cx.run_until_parked();
+        assert!(root.read_with(cx, |r, _| matches!(r.page, Page::LoadError(_))));
+        assert_eq!(
+            root.read_with(cx, |r, _| r.selected_palette()),
+            Palette::Forest
+        );
+        assert_eq!(std::fs::read(store.path()).unwrap(), b"broken");
+    }
+
+    #[gpui::test]
+    fn stale_palette_save_cannot_update_replaced_shell_and_pending_close_is_weak(
+        cx: &mut TestAppContext,
+    ) {
+        let directory = tempfile::tempdir().unwrap();
+        let store = ConfigStore::new(
+            directory
+                .path()
+                .join("pitchee-desktop/voice_preferences.json"),
+        );
+        store.complete(VoicePreference::Feminine).unwrap();
+        let (root, cx) =
+            cx.add_window_view(|window, cx| AppRoot::with_store(store.clone(), window, cx));
+        cx.simulate_resize(size(px(640.), px(1000.)));
+        cx.run_until_parked();
+        for id in ["nav_more", "more-settings", "settings-theme"] {
+            let bounds = cx.debug_bounds(id).unwrap();
+            cx.simulate_click(bounds.center(), Default::default());
+        }
+        let old_shell = root.read_with(cx, |r, _| match &r.page {
+            Page::Shell(s) => s.downgrade(),
+            _ => panic!("shell retained"),
+        });
+        cx.update(|window, cx| keys_without_parking(window, cx, "down down down enter"));
+        assert!(root.read_with(cx, |r, _| r.saving));
+        cx.update(|window, cx| {
+            root.update(cx, |r, cx| {
+                r.task.take().unwrap().detach();
+                r.generation += 1;
+                r.show_shell(VoicePreference::Feminine, window, cx);
+            })
+        });
+        cx.run_until_parked();
+        assert_eq!(store.load().unwrap().theme_palette, Palette::Ocean);
+        assert_eq!(
+            root.read_with(cx, |r, _| r.selected_palette()),
+            Palette::Coral
+        );
+        cx.cx.update(|_| {});
+        assert!(old_shell.upgrade().is_none());
+        for id in ["nav_more", "more-settings", "settings-theme"] {
+            let bounds = cx.debug_bounds(id).unwrap();
+            cx.simulate_click(bounds.center(), Default::default());
+        }
+        cx.update(|window, cx| keys_without_parking(window, cx, "down down enter"));
+        assert!(root.read_with(cx, |r, _| r.saving));
+        let weak = root.downgrade();
+        let weak_shell = root.read_with(cx, |r, _| match &r.page {
+            Page::Shell(s) => s.downgrade(),
+            _ => panic!("shell retained"),
+        });
+        cx.update(|window, _| window.remove_window());
+        drop(root);
+        cx.run_until_parked();
+        cx.cx.update(|_| {});
+        assert!(weak.upgrade().is_none());
+        assert!(weak_shell.upgrade().is_none());
     }
 
     #[gpui::test]

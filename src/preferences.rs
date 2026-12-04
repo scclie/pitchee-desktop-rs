@@ -1,3 +1,4 @@
+use crate::design::palette::Palette;
 use std::{
     fs::{self, DirBuilder, File, OpenOptions},
     io::{self, Read, Write},
@@ -40,6 +41,7 @@ impl VoicePreference {
 pub struct Snapshot {
     pub voice_preference: Option<VoicePreference>,
     pub onboarding_completed_version: u64,
+    pub theme_palette: Palette,
 }
 
 impl Snapshot {
@@ -225,9 +227,18 @@ impl ConfigStore {
                     .ok_or_else(|| io::Error::other("voice preference must be a string"))?,
             ),
         };
+        let palette = match object.get("theme_palette") {
+            None => None,
+            Some(value) => Some(
+                value
+                    .as_str()
+                    .ok_or_else(|| io::Error::other("theme palette must be a string"))?,
+            ),
+        };
         Ok(Snapshot {
             voice_preference: VoicePreference::from_raw(raw),
             onboarding_completed_version: version,
+            theme_palette: Palette::from_storage_id(palette),
         })
     }
 
@@ -259,10 +270,39 @@ impl ConfigStore {
         })
     }
 
+    pub fn update_palette(&self, palette: Palette) -> io::Result<Snapshot> {
+        self.write_document(
+            |document| document["theme_palette"] = palette.storage_id().into(),
+            |parent| {
+                OpenOptions::new()
+                    .read(true)
+                    .custom_flags(libc::O_DIRECTORY)
+                    .open(parent)?
+                    .sync_all()
+            },
+        )
+    }
+
     fn write_preference(
         &self,
         preference: VoicePreference,
         complete: bool,
+        sync_parent: impl FnMut(&Path) -> io::Result<()>,
+    ) -> io::Result<Snapshot> {
+        self.write_document(
+            |document| {
+                document["voice_preference"] = preference.raw_value().into();
+                if complete {
+                    document["onboarding_completed_version"] = CURRENT_ONBOARDING_VERSION.into();
+                }
+            },
+            sync_parent,
+        )
+    }
+
+    fn write_document(
+        &self,
+        update: impl FnOnce(&mut serde_json::Value),
         mut sync_parent: impl FnMut(&Path) -> io::Result<()>,
     ) -> io::Result<Snapshot> {
         // clones retain failed mkdir syncs and serialize their save sequences off the gui thread
@@ -275,10 +315,7 @@ impl ConfigStore {
         let path = self.anchored_path(&directory)?;
         // retry must never replace a corrupt or unsafe existing preference file
         let mut document = Self::load_document(&path)?;
-        document["voice_preference"] = preference.raw_value().into();
-        if complete {
-            document["onboarding_completed_version"] = CURRENT_ONBOARDING_VERSION.into();
-        }
+        update(&mut document);
         // only entries created by this store need a parent sync and failures remain pending
         while let Some(parent) = pending_parents.last() {
             sync_parent(parent)?;
@@ -292,7 +329,11 @@ impl ConfigStore {
         let (file, temporary_path) = temporary.into_parts();
         close_file(file)?;
         temporary_path.persist(&path).map_err(|error| error.error)?;
-        directory.sync_all()?;
+        directory.sync_all().map_err(|error| {
+            io::Error::other(format!(
+                "preferences replaced but directory sync failed: {error}"
+            ))
+        })?;
         Self::snapshot(&document)
     }
 }
@@ -310,6 +351,30 @@ fn close_file(file: File) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn palette_update_retains_and_retries_failed_parent_syncs_across_clones() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = ConfigStore::new(
+            directory
+                .path()
+                .join("new/pitchee-desktop/voice_preferences.json"),
+        );
+        assert!(
+            store
+                .complete_with_parent_sync(VoicePreference::Feminine, |_| Err(io::Error::other(
+                    "injected parent sync failure"
+                )))
+                .is_err()
+        );
+        assert!(!store.path().exists());
+        let snapshot = store.clone().update_palette(Palette::Ocean).unwrap();
+        assert_eq!(snapshot.theme_palette, Palette::Ocean);
+        assert_eq!(snapshot.voice_preference, None);
+        assert_eq!(snapshot.onboarding_completed_version, 0);
+        assert!(store.pending_directory_parents.lock().unwrap().is_empty());
+        assert_eq!(store.load().unwrap(), snapshot);
+    }
 
     #[test]
     fn preference_update_retries_parent_syncs_shared_with_onboarding_clones() {

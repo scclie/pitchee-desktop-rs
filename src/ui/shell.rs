@@ -20,6 +20,10 @@ pub struct Shell {
     focus: [FocusHandle; 4],
     more: Option<Entity<super::more::More>>,
     more_subscription: Option<Subscription>,
+    palette_subscription: Option<Subscription>,
+    palette: Palette,
+    palette_pending: Option<Palette>,
+    palette_error: Option<String>,
     goal: VoicePreference,
     pending: Option<VoicePreference>,
     error: Option<String>,
@@ -27,12 +31,18 @@ pub struct Shell {
     _appearance: Subscription,
 }
 
-pub struct GoalUpdate {
-    pub request: u64,
-    pub preference: VoicePreference,
+#[derive(Clone, Copy)]
+pub enum SettingsChange {
+    Goal(VoicePreference),
+    Palette(Palette),
 }
 
-impl EventEmitter<GoalUpdate> for Shell {}
+pub struct SettingsUpdate {
+    pub request: u64,
+    pub change: SettingsChange,
+}
+
+impl EventEmitter<SettingsUpdate> for Shell {}
 
 impl Shell {
     pub fn new(selected: Destination, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -46,6 +56,10 @@ impl Shell {
             }),
             more: None,
             more_subscription: None,
+            palette_subscription: None,
+            palette: Palette::default(),
+            palette_pending: None,
+            palette_error: None,
             goal: VoicePreference::Feminine,
             pending: None,
             error: None,
@@ -66,29 +80,77 @@ impl Shell {
         self.refresh_more(cx);
     }
 
+    pub fn palette(&self) -> Palette {
+        self.palette
+    }
+
+    pub(crate) fn set_palette(&mut self, palette: Palette, cx: &mut Context<Self>) {
+        self.palette = palette;
+        self.refresh_more(cx);
+        cx.notify();
+    }
+
     fn refresh_more(&self, cx: &mut Context<Self>) {
         if let Some(more) = &self.more {
             more.update(cx, |more, cx| {
-                more.saved(self.goal, self.pending, self.error.clone(), cx)
+                more.saved(self.goal, self.pending, self.error.clone(), cx);
+                more.palette_saved(
+                    self.palette,
+                    self.palette_pending,
+                    self.palette_error.clone(),
+                    cx,
+                );
             });
         }
     }
 
     fn mount_more(&mut self, cx: &mut Context<Self>) {
-        let more =
-            cx.new(|cx| super::more::More::new(self.goal, self.pending, self.error.clone(), cx));
+        let more = cx.new(|cx| {
+            let mut more = super::more::More::new(self.goal, self.pending, self.error.clone(), cx);
+            more.palette_saved(
+                self.palette,
+                self.palette_pending,
+                self.palette_error.clone(),
+                cx,
+            );
+            more
+        });
         self.more_subscription = Some(cx.subscribe(
             &more,
             |shell, view, event: &super::more::PreferenceRequested, cx| {
-                if shell.more.as_ref() != Some(&view) || shell.pending.is_some() {
+                if shell.more.as_ref() != Some(&view)
+                    || shell.pending.is_some()
+                    || shell.palette_pending.is_some()
+                {
                     return;
                 }
                 shell.request += 1;
                 shell.pending = Some(event.0);
                 shell.error = None;
-                cx.emit(GoalUpdate {
+                cx.emit(SettingsUpdate {
                     request: shell.request,
-                    preference: event.0,
+                    change: SettingsChange::Goal(event.0),
+                });
+            },
+        ));
+        self.palette_subscription = Some(cx.subscribe(
+            &more,
+            |shell, view, event: &super::more::PaletteRequested, cx| {
+                if shell.more.as_ref() != Some(&view)
+                    || shell.pending.is_some()
+                    || shell.palette_pending.is_some()
+                {
+                    return;
+                }
+                if event.0 == shell.palette {
+                    return;
+                }
+                shell.request += 1;
+                shell.palette_pending = Some(event.0);
+                shell.palette_error = None;
+                cx.emit(SettingsUpdate {
+                    request: shell.request,
+                    change: SettingsChange::Palette(event.0),
                 });
             },
         ));
@@ -117,10 +179,33 @@ impl Shell {
         true
     }
 
+    pub(crate) fn palette_saved(
+        &mut self,
+        request: u64,
+        result: Result<Palette, String>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.request != request || self.palette_pending.is_none() {
+            return false;
+        }
+        self.palette_pending = None;
+        match result {
+            Ok(palette) => {
+                self.palette = palette;
+                self.palette_error = None;
+            }
+            Err(error) => self.palette_error = Some(error),
+        }
+        self.refresh_more(cx);
+        cx.notify();
+        true
+    }
+
     fn select(&mut self, destination: Destination, cx: &mut Context<Self>) {
         if self.selected != destination {
             self.more = None;
             self.more_subscription = None;
+            self.palette_subscription = None;
             self.selected = destination;
             if destination == Destination::More {
                 self.mount_more(cx);
@@ -163,7 +248,7 @@ impl Shell {
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let layout = ShellLayout::new(window.viewport_size().width.into());
-        let scheme = ThemeScheme::new(Palette::Coral, appearance_mode(window.appearance()));
+        let scheme = ThemeScheme::new(self.palette, appearance_mode(window.appearance()));
         let color = |role| rgba(scheme.color(role).to_rgba());
         let mut nav = div()
             .id("primary-navigation")
@@ -342,6 +427,8 @@ mod tests {
             cx.simulate_keystrokes("down down down down enter");
             if page == "goal" {
                 cx.simulate_keystrokes("down down down enter");
+            } else if page == "theme" {
+                cx.simulate_keystrokes("down down enter");
             }
         }
         let first = cx.update(|window, cx| window.focused(cx).unwrap());
@@ -349,6 +436,7 @@ mod tests {
             "more" => ("more-spectrum", "more-settings", 4),
             "settings" => ("more-back", "settings-about", 7),
             "goal" => ("more-back", "goal-masculine", 2),
+            "theme" => ("more-back", "theme-amber", 6),
             _ => unreachable!(),
         };
         for _ in 0..steps {
@@ -392,7 +480,12 @@ mod tests {
         );
         assert_eq!(cx.debug_bounds("nav_more").unwrap(), navbar);
         cx.simulate_keystrokes("enter");
-        if reverse && page == "goal" {
+        if reverse && page == "theme" {
+            assert_eq!(
+                shell.read_with(cx, |shell, _| shell.palette_pending),
+                Some(Palette::Amber)
+            );
+        } else if reverse && page == "goal" {
             assert_eq!(
                 shell.read_with(cx, |shell, _| shell.pending),
                 Some(VoicePreference::Masculine)
@@ -437,6 +530,106 @@ mod tests {
     #[gpui::test]
     fn navbar_tab_entry_reveals_prescrolled_goal_on_reverse_boundary(cx: &mut TestAppContext) {
         assert_navbar_entry_reveals("goal", true, cx);
+    }
+
+    #[gpui::test]
+    fn navbar_tab_entry_reveals_prescrolled_theme_without_movement(cx: &mut TestAppContext) {
+        assert_navbar_entry_reveals("theme", false, cx);
+    }
+
+    #[gpui::test]
+    fn navbar_tab_entry_reveals_prescrolled_theme_on_reverse_boundary(cx: &mut TestAppContext) {
+        assert_navbar_entry_reveals("theme", true, cx);
+    }
+
+    #[gpui::test]
+    fn palette_confirmation_keeps_mounted_page_scroll_focus_and_resize_boundary(
+        cx: &mut TestAppContext,
+    ) {
+        let (shell, cx) =
+            cx.add_window_view(|window, cx| Shell::new(Destination::More, window, cx));
+        cx.simulate_resize(size(px(599.), px(480.)));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("tab tab tab tab tab down down down down enter down down enter");
+        cx.simulate_keystrokes("down down down down down enter");
+        let mounted = shell.read_with(cx, |s, _| s.more.clone().unwrap());
+        let focused = cx.update(|window, cx| window.focused(cx).unwrap());
+        let bounds = cx.debug_bounds("theme-indigo").unwrap();
+        cx.update(|_, cx| {
+            shell.update(cx, |s, cx| {
+                assert!(!s.palette_saved(0, Ok(Palette::Rose), cx));
+                assert!(s.palette_saved(1, Ok(Palette::Indigo), cx));
+                assert!(!s.palette_saved(1, Ok(Palette::Rose), cx));
+            })
+        });
+        cx.run_until_parked();
+        assert_eq!(shell.read_with(cx, |s, _| s.more.clone().unwrap()), mounted);
+        assert_eq!(cx.debug_bounds("theme-indigo").unwrap(), bounds);
+        assert!(cx.update(|window, _| focused.is_focused(window)));
+        for width in [600., 599.] {
+            cx.simulate_resize(size(px(width), px(480.)));
+            cx.run_until_parked();
+            assert!(cx.update(|window, _| focused.is_focused(window)));
+            assert_eq!(shell.read_with(cx, |s, _| s.more.clone().unwrap()), mounted);
+        }
+        cx.simulate_keystrokes("enter");
+        assert!(shell.read_with(cx, |s, _| s.palette_pending.is_none()));
+    }
+
+    #[gpui::test]
+    fn palette_flows_to_existing_and_remounted_more_across_every_current_child(
+        cx: &mut TestAppContext,
+    ) {
+        let (shell, cx) =
+            cx.add_window_view(|window, cx| Shell::new(Destination::More, window, cx));
+        cx.simulate_resize(size(px(1200.), px(1000.)));
+        cx.run_until_parked();
+        let original = shell.read_with(cx, |s, _| s.more.clone().unwrap());
+        for id in ["more-spectrum", "more-library", "more-piano", "more-health"] {
+            let bounds = cx.debug_bounds(id).unwrap();
+            cx.simulate_click(bounds.center(), Default::default());
+            let back = cx.debug_bounds("more-back").unwrap();
+            cx.update(|_, cx| shell.update(cx, |s, cx| s.set_palette(Palette::Indigo, cx)));
+            cx.run_until_parked();
+            assert_eq!(
+                shell.read_with(cx, |s, _| s.more.clone().unwrap()),
+                original
+            );
+            assert_eq!(original.read_with(cx, |m, _| m.palette()), Palette::Indigo);
+            assert_eq!(cx.debug_bounds("more-back").unwrap(), back);
+            cx.simulate_keystrokes("escape");
+        }
+        let settings = cx.debug_bounds("more-settings").unwrap();
+        cx.simulate_click(settings.center(), Default::default());
+        for (_, id, _, _) in super::super::settings::MENU {
+            let bounds = cx.debug_bounds(id).unwrap();
+            cx.simulate_click(bounds.center(), Default::default());
+            let back = cx.debug_bounds("more-back").unwrap();
+            for palette in [Palette::Rose, Palette::Ocean] {
+                cx.update(|_, cx| shell.update(cx, |s, cx| s.set_palette(palette, cx)));
+                cx.run_until_parked();
+                assert_eq!(original.read_with(cx, |m, _| m.palette()), palette);
+                assert_eq!(
+                    shell.read_with(cx, |s, _| s.more.clone().unwrap()),
+                    original
+                );
+                assert_eq!(cx.debug_bounds("more-back").unwrap(), back);
+            }
+            cx.simulate_keystrokes("escape");
+        }
+        cx.update(|_, cx| {
+            shell.update(cx, |s, cx| {
+                s.select(Destination::Dashboard, cx);
+                s.set_palette(Palette::Forest, cx);
+                s.select(Destination::Pitch, cx);
+                s.select(Destination::Analysis, cx);
+                s.select(Destination::More, cx);
+            })
+        });
+        cx.run_until_parked();
+        let remounted = shell.read_with(cx, |s, _| s.more.clone().unwrap());
+        assert_ne!(original, remounted);
+        assert_eq!(remounted.read_with(cx, |m, _| m.palette()), Palette::Forest);
     }
 
     #[gpui::test]

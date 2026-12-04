@@ -1,5 +1,5 @@
 use super::{
-    settings::{GOALS, MENU, goal_card, menu_card},
+    settings::{GOALS, MENU, PALETTES, goal_card, menu_card, palette_card},
     source_card::{circle, icon, spacer, text},
 };
 use crate::{
@@ -19,6 +19,7 @@ use gpui::{
 };
 
 pub struct PreferenceRequested(pub VoicePreference);
+pub struct PaletteRequested(pub Palette);
 
 const MENU_ITEMS: [(&str, Icon, MorePage); 5] = [
     ("Spectrum", Icon::Spectrum, MorePage::Spectrum),
@@ -35,11 +36,16 @@ pub struct More {
     pending: Option<VoicePreference>,
     error: Option<String>,
     request_in_view: bool,
+    palette: Palette,
+    palette_pending: Option<Palette>,
+    palette_error: Option<String>,
+    palette_request_in_view: bool,
     focus: [FocusHandle; 8],
     scroll: ScrollHandle,
 }
 
 impl EventEmitter<PreferenceRequested> for More {}
+impl EventEmitter<PaletteRequested> for More {}
 
 impl More {
     pub fn new(
@@ -55,11 +61,19 @@ impl More {
             pending,
             error,
             request_in_view: false,
+            palette: Palette::default(),
+            palette_pending: None,
+            palette_error: None,
+            palette_request_in_view: false,
             focus: std::array::from_fn(|i| {
                 cx.focus_handle().tab_index(4 + i as isize).tab_stop(true)
             }),
             scroll: ScrollHandle::new(),
         }
+    }
+
+    pub fn palette(&self) -> Palette {
+        self.palette
     }
 
     pub(crate) fn saved(
@@ -81,6 +95,25 @@ impl More {
         cx.notify();
     }
 
+    pub(crate) fn palette_saved(
+        &mut self,
+        palette: Palette,
+        pending: Option<Palette>,
+        error: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.palette_request_in_view && self.palette_pending.is_some() && pending.is_none() {
+            if error.is_some() {
+                self.scroll.scroll_to_bottom();
+            }
+            self.palette_request_in_view = false;
+        }
+        self.palette = palette;
+        self.palette_pending = pending;
+        self.palette_error = error;
+        cx.notify();
+    }
+
     fn route(
         &mut self,
         page: MorePage,
@@ -92,6 +125,7 @@ impl More {
         self.page = page;
         self.settings = settings;
         self.request_in_view = false;
+        self.palette_request_in_view = false;
         self.scroll = ScrollHandle::new();
         self.focus[focus].focus(window);
         cx.notify();
@@ -141,7 +175,9 @@ impl More {
                 window,
                 cx,
             ),
-            (MorePage::Settings, SettingsPage::VoiceGoal) if self.pending.is_none() => {
+            (MorePage::Settings, SettingsPage::VoiceGoal)
+                if self.pending.is_none() && self.palette_pending.is_none() =>
+            {
                 let preference = GOALS[index - 1].preference;
                 self.focus[index].focus(window);
                 if preference != self.goal {
@@ -150,6 +186,19 @@ impl More {
                     self.request_in_view = true;
                     self.scroll.scroll_to_bottom();
                     cx.emit(PreferenceRequested(preference));
+                    cx.notify();
+                }
+            }
+            (MorePage::Settings, SettingsPage::Theme)
+                if self.pending.is_none() && self.palette_pending.is_none() =>
+            {
+                let palette = PALETTES[index - 1].0;
+                self.focus[index].focus(window);
+                if palette != self.palette {
+                    self.palette_pending = Some(palette);
+                    self.palette_error = None;
+                    self.palette_request_in_view = true;
+                    cx.emit(PaletteRequested(palette));
                     cx.notify();
                 }
             }
@@ -162,6 +211,7 @@ impl More {
             (MorePage::Menu, _) => 1..=5,
             (MorePage::Settings, SettingsPage::Menu) => 0..=7,
             (MorePage::Settings, SettingsPage::VoiceGoal) => 0..=2,
+            (MorePage::Settings, SettingsPage::Theme) => 0..=6,
             _ => 0..=0,
         }
     }
@@ -240,7 +290,7 @@ impl More {
             .focus(|card| {
                 card.shadow(vec![gpui::BoxShadow {
                     color: rgba(
-                        ThemeScheme::new(Palette::Coral, appearance_mode(window.appearance()))
+                        ThemeScheme::new(self.palette, appearance_mode(window.appearance()))
                             .color(ThemeRole::Primary)
                             .to_rgba(),
                     )
@@ -262,7 +312,7 @@ impl More {
 
 impl Render for More {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let scheme = ThemeScheme::new(Palette::Coral, appearance_mode(window.appearance()));
+        let scheme = ThemeScheme::new(self.palette, appearance_mode(window.appearance()));
         let color = |role| rgba(scheme.color(role).to_rgba());
         let title = match self.page {
             MorePage::Menu => "More",
@@ -412,6 +462,41 @@ impl Render for More {
                 }
                 body = body.child(spacer(24.));
             }
+            (MorePage::Settings, SettingsPage::Theme) => {
+                body = body.child(spacer(24.));
+                for (i, (palette, label, id)) in PALETTES.into_iter().enumerate() {
+                    body = body.child(self.control(
+                        palette_card(palette, label, palette == self.palette, &scheme),
+                        id,
+                        i + 1,
+                        window,
+                        cx,
+                    ));
+                    if i < 5 {
+                        body = body.child(spacer(10.));
+                    }
+                }
+                if let Some(palette) = self.palette_pending {
+                    body = body.child(
+                        div()
+                            .id("theme-pending")
+                            .debug_selector(|| "theme-pending".into())
+                            .mt(px(12.))
+                            .child(format!("saving {} theme", palette.storage_id())),
+                    );
+                } else if let Some(error) = &self.palette_error {
+                    body = body.child(
+                        div()
+                            .id("theme-error")
+                            .debug_selector(|| "theme-error".into())
+                            .mt(px(12.))
+                            .text_color(color(ThemeRole::Error))
+                            .child(format!(
+                                "could not save theme: {error} — choose again to retry"
+                            )),
+                    );
+                }
+            }
             (MorePage::Settings, SettingsPage::VoiceGoal) => {
                 body = body.child(spacer(24.));
                 for (i, style) in GOALS.iter().enumerate() {
@@ -471,6 +556,137 @@ mod tests {
     use super::*;
     use gpui::{KeyDownEvent, Keystroke, TestAppContext, size};
     use std::{cell::RefCell, rc::Rc};
+
+    #[gpui::test]
+    fn source_theme_rows_have_full_width_light_seed_geometry(cx: &mut TestAppContext) {
+        let (_more, cx) =
+            cx.add_window_view(|_, cx| More::new(VoicePreference::Feminine, None, None, cx));
+        cx.simulate_resize(size(px(420.), px(1000.)));
+        cx.run_until_parked();
+        for id in ["more-settings", "settings-theme"] {
+            let bounds = cx.debug_bounds(id).unwrap();
+            cx.simulate_click(bounds.center(), Default::default());
+        }
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../tests/fixtures/android_theme_selector.json"
+        ))
+        .unwrap();
+        let mut bottom = cx.debug_bounds("more-back").unwrap().bottom() + px(14.);
+        for (id, row) in [
+            "theme-coral",
+            "theme-rose",
+            "theme-ocean",
+            "theme-forest",
+            "theme-indigo",
+            "theme-amber",
+        ]
+        .into_iter()
+        .zip(fixture["rows"].as_array().unwrap())
+        {
+            assert_eq!(id.strip_prefix("theme-").unwrap(), row[0].as_str().unwrap());
+            let bounds = cx.debug_bounds(id).expect("source palette row");
+            assert_eq!(bounds.top() - bottom, px(10.));
+            assert_eq!(bounds.size.height, px(58.));
+            assert_eq!(bounds.size.width, px(380.));
+            bottom = bounds.bottom();
+        }
+        let first = cx.debug_bounds("ocean-swatch-0").unwrap();
+        let second = cx.debug_bounds("ocean-swatch-1").unwrap();
+        let third = cx.debug_bounds("ocean-swatch-2").unwrap();
+        assert_eq!(first.size, size(px(26.), px(26.)));
+        assert_eq!(second.left() - first.right(), px(6.));
+        assert_eq!(third.left() - second.right(), px(6.));
+    }
+
+    #[gpui::test]
+    fn narrow_palette_failure_reveals_retry_but_late_failure_keeps_new_route_scroll(
+        cx: &mut TestAppContext,
+    ) {
+        let (more, cx) =
+            cx.add_window_view(|_, cx| More::new(VoicePreference::Feminine, None, None, cx));
+        cx.simulate_resize(size(px(320.), px(400.)));
+        cx.update(|window, cx| {
+            more.update(cx, |m, cx| {
+                m.route(MorePage::Settings, SettingsPage::Theme, 0, window, cx)
+            })
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("down down down enter");
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: Keystroke::parse("enter").unwrap(),
+        });
+        assert_eq!(more.read_with(cx, |m, _| m.settings), SettingsPage::Theme);
+        cx.update(|_, cx| {
+            more.update(cx, |m, cx| {
+                m.palette_saved(Palette::Coral, None, Some("injected failure".into()), cx)
+            })
+        });
+        cx.run_until_parked();
+        let error = cx.debug_bounds("theme-error").unwrap();
+        assert!(
+            error.top() >= px(0.) && error.bottom() <= px(400.),
+            "{error:?}"
+        );
+        assert!(cx.update(|window, cx| more.read(cx).focus[3].is_focused(window)));
+        cx.simulate_keystrokes("enter escape");
+        let before = more.read_with(cx, |m, _| m.scroll.offset());
+        cx.update(|_, cx| {
+            more.update(cx, |m, cx| {
+                m.palette_saved(Palette::Coral, None, Some("late failure".into()), cx)
+            })
+        });
+        cx.run_until_parked();
+        assert_eq!(more.read_with(cx, |m, _| m.scroll.offset()), before);
+        assert!(cx.update(|window, cx| more.read(cx).focus[2].is_focused(window)));
+    }
+
+    #[gpui::test]
+    fn every_palette_keyboard_path_emits_once_and_confirmed_reselection_is_noop(
+        cx: &mut TestAppContext,
+    ) {
+        let (more, cx) =
+            cx.add_window_view(|_, cx| More::new(VoicePreference::Feminine, None, None, cx));
+        cx.simulate_resize(size(px(420.), px(1000.)));
+        cx.update(|window, cx| {
+            more.update(cx, |m, cx| {
+                m.route(MorePage::Settings, SettingsPage::Theme, 0, window, cx)
+            })
+        });
+        let requests = Rc::new(RefCell::new(Vec::new()));
+        let received = requests.clone();
+        let _subscription = cx.update(|_, cx| {
+            cx.subscribe(&more, move |_, event: &PaletteRequested, _| {
+                received.borrow_mut().push(event.0)
+            })
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("down enter space");
+        assert!(requests.borrow().is_empty());
+        for (index, palette) in [
+            Palette::Rose,
+            Palette::Ocean,
+            Palette::Forest,
+            Palette::Indigo,
+            Palette::Amber,
+            Palette::Coral,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if palette == Palette::Coral {
+                cx.simulate_keystrokes("up up up up up");
+            } else {
+                cx.simulate_keystrokes("down");
+            }
+            cx.simulate_keystrokes("enter enter space");
+            assert_eq!(requests.borrow().len(), index + 1);
+            assert_eq!(requests.borrow().last(), Some(&palette));
+            assert_ne!(more.read_with(cx, |m, _| m.palette), palette);
+            cx.update(|_, cx| more.update(cx, |m, cx| m.palette_saved(palette, None, None, cx)));
+            cx.simulate_keystrokes("enter space");
+            assert_eq!(requests.borrow().len(), index + 1);
+        }
+    }
 
     #[gpui::test]
     fn narrow_goal_failure_is_visible_without_changing_retry_focus(cx: &mut TestAppContext) {
