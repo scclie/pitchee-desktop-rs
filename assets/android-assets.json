@@ -203,6 +203,20 @@
       "source_sha256": "6da2331844b0bfacdde765d258dec48852c3300c60b2e71eadf4e9e45cf6b716",
       "output": "images/pitchee_logo.png",
       "output_sha256": "6da2331844b0bfacdde765d258dec48852c3300c60b2e71eadf4e9e45cf6b716"
+    },
+    {
+      "source": "app/src/main/res/drawable-nodpi/author_lvy_zhan.jpg",
+      "url": "https://raw.githubusercontent.com/Project-Pitchee/Pitchee-Android/28d5bc57c3461da79d778c4376b5eb223ba5faae/app/src/main/res/drawable-nodpi/author_lvy_zhan.jpg",
+      "source_sha256": "992ec87e4871fb07f0985325a8f05865189800c8fba09e4c675cefc4e8db533f",
+      "output": "images/author_lvy_zhan.jpg",
+      "output_sha256": "992ec87e4871fb07f0985325a8f05865189800c8fba09e4c675cefc4e8db533f"
+    },
+    {
+      "source": "app/src/main/res/drawable-nodpi/author_ryo_feng.jpg",
+      "url": "https://raw.githubusercontent.com/Project-Pitchee/Pitchee-Android/28d5bc57c3461da79d778c4376b5eb223ba5faae/app/src/main/res/drawable-nodpi/author_ryo_feng.jpg",
+      "source_sha256": "5c636ed7115af4a4d31dcbc0f868f102ce356bbf84104040852967ac930239eb",
+      "output": "images/author_ryo_feng.jpg",
+      "output_sha256": "5c636ed7115af4a4d31dcbc0f868f102ce356bbf84104040852967ac930239eb"
     }
   ]
 }

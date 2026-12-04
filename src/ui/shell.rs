@@ -429,6 +429,8 @@ mod tests {
                 cx.simulate_keystrokes("down down down enter");
             } else if page == "theme" {
                 cx.simulate_keystrokes("down down enter");
+            } else if page == "about" {
+                cx.simulate_keystrokes("down down down down down down down enter");
             }
         }
         let first = cx.update(|window, cx| window.focused(cx).unwrap());
@@ -437,6 +439,7 @@ mod tests {
             "settings" => ("more-back", "settings-about", 7),
             "goal" => ("more-back", "goal-masculine", 2),
             "theme" => ("more-back", "theme-amber", 6),
+            "about" => ("more-back", "about-port-repository", 6),
             _ => unreachable!(),
         };
         for _ in 0..steps {
@@ -479,6 +482,22 @@ mod tests {
             "incoming focus must be visible without a movement key: {page} {reverse} {focused:?} {viewport:?}"
         );
         assert_eq!(cx.debug_bounds("nav_more").unwrap(), navbar);
+        if page == "about" {
+            assert_eq!(cx.opened_url(), None);
+            if reverse {
+                cx.simulate_keystrokes("enter");
+                assert_eq!(
+                    cx.opened_url().as_deref(),
+                    Some("https://github.com/scclie/pitchee-desktop-rs")
+                );
+                cx.simulate_keystrokes("alt-left");
+            } else {
+                cx.simulate_keystrokes("escape");
+            }
+            let about = cx.debug_bounds("settings-about").unwrap();
+            assert!(about.top() >= px(0.) && about.bottom() <= navbar.top());
+            return;
+        }
         cx.simulate_keystrokes("enter");
         if reverse && page == "theme" {
             assert_eq!(
@@ -540,6 +559,50 @@ mod tests {
     #[gpui::test]
     fn navbar_tab_entry_reveals_prescrolled_theme_on_reverse_boundary(cx: &mut TestAppContext) {
         assert_navbar_entry_reveals("theme", true, cx);
+    }
+
+    #[gpui::test]
+    fn navbar_tab_entry_reveals_prescrolled_about_without_movement(cx: &mut TestAppContext) {
+        assert_navbar_entry_reveals("about", false, cx);
+    }
+
+    #[gpui::test]
+    fn navbar_tab_entry_reveals_prescrolled_about_on_reverse_boundary(cx: &mut TestAppContext) {
+        assert_navbar_entry_reveals("about", true, cx);
+    }
+
+    #[gpui::test]
+    fn focused_about_core_stays_above_footer_across_rail_resize(cx: &mut TestAppContext) {
+        let (_shell, cx) =
+            cx.add_window_view(|window, cx| Shell::new(Destination::More, window, cx));
+        cx.simulate_resize(size(px(1000.), px(600.)));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("tab tab tab tab tab down down down down enter down down down down down down down enter down down down down");
+        for width in [420., 1000., 320., 600., 599.] {
+            cx.simulate_resize(size(px(width), px(600.)));
+            cx.run_until_parked();
+            let core = cx.debug_bounds("about-core").unwrap();
+            let viewport = cx.debug_bounds("more-scroll").unwrap();
+            assert!(
+                core.top() >= viewport.top() && core.bottom() <= viewport.bottom(),
+                "{width}: {core:?} {viewport:?}"
+            );
+            assert_eq!(cx.opened_url(), None);
+        }
+        for id in ["about-port-author", "about-port-repository"] {
+            cx.simulate_keystrokes("down");
+            for width in [1000., 320., 600., 599.] {
+                cx.simulate_resize(size(px(width), px(600.)));
+                cx.run_until_parked();
+                let port = cx.debug_bounds(id).unwrap();
+                let viewport = cx.debug_bounds("more-scroll").unwrap();
+                assert!(
+                    port.top() >= viewport.top() && port.bottom() <= viewport.bottom(),
+                    "{width}: {port:?} {viewport:?}"
+                );
+                assert_eq!(cx.opened_url(), None);
+            }
+        }
     }
 
     #[gpui::test]

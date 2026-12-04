@@ -1,0 +1,21 @@
+{
+  "revision": "28d5bc57c3461da79d778c4376b5eb223ba5faae",
+  "source": "app/src/main/java/io/rovly/pitchee/feature/settings/SettingsScreen.kt",
+  "source_sha256": "39745279b68d60ce309108ab2968c78c6d39ee4c42991e5561b1ee3a29acd608",
+  "strings": "app/src/main/res/values-en/strings.xml",
+  "strings_sha256": "2c67bfe8b99fc2f191561626b37b948fa6afe0e91c671724c8123cb589bba0cc",
+  "called": ["SettingsScreen.kt:656-666", "AboutSection:1060-1156", "AuthorRow:1325-1360", "SETTINGS_LICENSES:1312-1322"],
+  "not_called": ["AuthorCard", "OpenSourceCard"],
+  "authors": [
+    ["Lvy Zhan", "https://github.com/HaoduyouduDev", "images/author_lvy_zhan.jpg", "992ec87e4871fb07f0985325a8f05865189800c8fba09e4c675cefc4e8db533f"],
+    ["Ryo Feng", "https://github.com/RyouDYFZ", "images/author_ryo_feng.jpg", "5c636ed7115af4a4d31dcbc0f868f102ce356bbf84104040852967ac930239eb"]
+  ],
+  "repository": ["Repository", "View the Pitchee Android source code and releases", "https://github.com/project-pitchee/Pitchee-Android"],
+  "headings": ["Authors", "Repository", "Open source"],
+  "licenses": ["PitcheeCore (GPL-3.0-only)", "Swift-F0 (MIT)", "Silero VAD (MIT)", "SpeechBrain (Apache-2.0)", "ncnn (BSD-3-Clause)", "AndroidX / Jetpack Compose (Apache-2.0)", "Markwon (Apache-2.0)", "Material Symbols (Apache-2.0)", "Pitchee Articles (GPL-3.0-only)"],
+  "core_source_url": "https://github.com/project-pitchee/Pitchee-core",
+  "core_canonical_url": "https://github.com/Project-Pitchee/Core",
+  "geometry": {"parent_gap":24, "logo":66, "logo_radius":18, "header_gap":16, "section_gap":22, "divider_gap":18, "author_height":76, "portrait":52, "author_gap":12, "author_text_gap":3},
+  "type": {"app":"headlineSmall black", "version":"bodyMedium onSurfaceVariant", "heading":"titleSmall bold", "author":"titleMedium semibold", "author_url":"bodySmall primary"},
+  "adaptations": ["own Cargo version and Pitchee Desktop name", "unofficial Rust port identity", "authors and components labeled as original Android app credits", "canonical Core URL replaces stale Pitchee-core", "concise GPUI and ONNX Runtime port credits", "author rows grow only if wrapped URLs need more space"]
+}

@@ -1,3 +1,4 @@
+mod about;
 pub mod app;
 pub mod more;
 pub mod onboarding;

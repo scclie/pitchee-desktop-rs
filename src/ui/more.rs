@@ -1,4 +1,5 @@
 use super::{
+    about,
     settings::{GOALS, MENU, PALETTES, goal_card, menu_card, palette_card},
     source_card::{circle, icon, spacer, text},
 };
@@ -42,6 +43,7 @@ pub struct More {
     palette_request_in_view: bool,
     focus: [FocusHandle; 8],
     scroll: ScrollHandle,
+    bounds_observer: Option<gpui::Subscription>,
 }
 
 impl EventEmitter<PreferenceRequested> for More {}
@@ -69,6 +71,7 @@ impl More {
                 cx.focus_handle().tab_index(4 + i as isize).tab_stop(true)
             }),
             scroll: ScrollHandle::new(),
+            bounds_observer: None,
         }
     }
 
@@ -133,13 +136,19 @@ impl More {
 
     fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.page == MorePage::Settings && self.settings != SettingsPage::Menu {
+            let from_about = self.settings == SettingsPage::About;
             let focus = SettingsPage::CHILDREN
                 .iter()
                 .position(|p| *p == self.settings)
                 .unwrap()
                 + 1;
             self.route(MorePage::Settings, SettingsPage::Menu, focus, window, cx);
-            self.scroll.scroll_to_item(focus * 2);
+            if from_about {
+                // top alignment also works before a fresh handle has overflow bounds
+                self.scroll.scroll_to_top_of_item(focus * 2);
+            } else {
+                self.scroll.scroll_to_item(focus * 2);
+            }
         } else if self.page != MorePage::Menu {
             let focus = match self.page {
                 MorePage::Spectrum => 1,
@@ -202,6 +211,12 @@ impl More {
                     cx.notify();
                 }
             }
+            (MorePage::Settings, SettingsPage::About) => {
+                if let Some(url) = about::LINKS.get(index - 1) {
+                    self.focus[index].focus(window);
+                    cx.open_url(url);
+                }
+            }
             _ => {}
         }
     }
@@ -212,6 +227,7 @@ impl More {
             (MorePage::Settings, SettingsPage::Menu) => 0..=7,
             (MorePage::Settings, SettingsPage::VoiceGoal) => 0..=2,
             (MorePage::Settings, SettingsPage::Theme) => 0..=6,
+            (MorePage::Settings, SettingsPage::About) => 0..=6,
             _ => 0..=0,
         }
     }
@@ -219,6 +235,7 @@ impl More {
     fn reveal(&self, index: usize) {
         let item = match (self.page, self.settings, index) {
             (_, _, 0) => 0,
+            (MorePage::Settings, SettingsPage::About, index) => about::LINK_ITEMS[index - 1],
             (MorePage::Menu, _, 1) => 2,
             (MorePage::Menu, _, 2) => 4,
             (MorePage::Menu, _, 3 | 4) => 6,
@@ -312,6 +329,22 @@ impl More {
 
 impl Render for More {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.bounds_observer.is_none() {
+            self.bounds_observer = Some(cx.observe_window_bounds(window, |this, window, cx| {
+                if this.page == MorePage::Settings && this.settings == SettingsPage::About {
+                    if let Some(index) = this.controls().find(|i| this.focus[*i].is_focused(window))
+                    {
+                        // top alignment does not depend on the shell footer's previous height
+                        this.scroll.scroll_to_top_of_item(if index == 0 {
+                            0
+                        } else {
+                            about::LINK_ITEMS[index - 1]
+                        });
+                    }
+                    cx.notify();
+                }
+            }));
+        }
         let scheme = ThemeScheme::new(self.palette, appearance_mode(window.appearance()));
         let color = |role| rgba(scheme.color(role).to_rgba());
         let title = match self.page {
@@ -536,6 +569,11 @@ impl Render for More {
                     );
                 }
             }
+            (MorePage::Settings, SettingsPage::About) => {
+                body = body.children(about::content(&scheme, |card, id, index| {
+                    self.control(card, id, index, window, cx).into_any_element()
+                }));
+            }
             _ => {
                 body = body.child(spacer(24.)).child(
                     text(
@@ -556,6 +594,251 @@ mod tests {
     use super::*;
     use gpui::{KeyDownEvent, Keystroke, TestAppContext, size};
     use std::{cell::RefCell, rc::Rc};
+
+    #[gpui::test]
+    fn rust_port_repository_is_a_separate_link_below_author(cx: &mut TestAppContext) {
+        let (more, cx) =
+            cx.add_window_view(|_, cx| More::new(VoicePreference::Feminine, None, None, cx));
+        cx.simulate_resize(size(px(420.), px(1600.)));
+        cx.run_until_parked();
+        for id in ["more-settings", "settings-about"] {
+            let bounds = cx.debug_bounds(id).unwrap();
+            cx.simulate_click(bounds.center(), Default::default());
+        }
+        let repository = cx
+            .debug_bounds("about-port-repository")
+            .expect("separate Rust port repository link");
+        let author = cx.debug_bounds("about-port-author").unwrap();
+        assert!(repository.top() > author.bottom());
+        assert_eq!(repository.size.width, author.size.width);
+        assert!(repository.size.height < author.size.height);
+        assert_eq!(cx.opened_url(), None);
+        cx.simulate_click(repository.center(), Default::default());
+        assert_eq!(
+            cx.opened_url().as_deref(),
+            Some("https://github.com/scclie/pitchee-desktop-rs")
+        );
+        assert!(cx.update(|window, cx| more.read(cx).focus[6].is_focused(window)));
+    }
+
+    #[gpui::test]
+    fn rust_port_author_has_separate_source_style_row_and_explicit_safe_profile_link(
+        cx: &mut TestAppContext,
+    ) {
+        let (more, cx) =
+            cx.add_window_view(|_, cx| More::new(VoicePreference::Feminine, None, None, cx));
+        cx.simulate_resize(size(px(420.), px(1400.)));
+        cx.run_until_parked();
+        for id in ["more-settings", "settings-about"] {
+            let bounds = cx.debug_bounds(id).unwrap();
+            cx.simulate_click(bounds.center(), Default::default());
+        }
+        let port = cx
+            .debug_bounds("about-port-author")
+            .expect("separate Rust port author row");
+        let heading = cx.debug_bounds("about-port-heading").unwrap();
+        assert!(heading.top() > cx.debug_bounds("about-core").unwrap().bottom());
+        assert!(port.top() >= heading.bottom());
+        assert_eq!(port.size, size(px(380.), px(76.)));
+        assert_eq!(
+            cx.debug_bounds("about-portrait-2").unwrap().size,
+            size(px(52.), px(52.))
+        );
+        assert_eq!(cx.opened_url(), None);
+        cx.simulate_click(port.center(), Default::default());
+        assert_eq!(
+            cx.opened_url().as_deref(),
+            Some("https://github.com/scclie")
+        );
+        assert!(cx.update(|window, cx| more.read(cx).focus[5].is_focused(window)));
+        cx.update(|_, cx| cx.open_url("https://github.com/Project-Pitchee/Core"));
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: Keystroke::parse("enter").unwrap(),
+        });
+        assert_eq!(
+            cx.opened_url().as_deref(),
+            Some("https://github.com/Project-Pitchee/Core")
+        );
+        cx.simulate_keystrokes("enter");
+        assert_eq!(
+            cx.opened_url().as_deref(),
+            Some("https://github.com/scclie")
+        );
+        cx.simulate_keystrokes("escape");
+        assert!(cx.update(|window, cx| more.read(cx).focus[7].is_focused(window)));
+    }
+
+    #[gpui::test]
+    fn about_route_renders_linked_source_rows_and_restores_menu_focus(cx: &mut TestAppContext) {
+        let (more, cx) =
+            cx.add_window_view(|_, cx| More::new(VoicePreference::Feminine, None, None, cx));
+        cx.simulate_resize(size(px(420.), px(1200.)));
+        cx.run_until_parked();
+        for id in ["more-settings", "settings-about"] {
+            let bounds = cx.debug_bounds(id).unwrap();
+            cx.simulate_click(bounds.center(), Default::default());
+        }
+        assert!(
+            cx.debug_bounds("about-header").is_some(),
+            "linked AboutSection replaces unfinished body"
+        );
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../../tests/fixtures/android_about.json")).unwrap();
+        let geometry = &fixture["geometry"];
+        assert_eq!(
+            cx.debug_bounds("about-header").unwrap().top()
+                - cx.debug_bounds("more-back").unwrap().bottom(),
+            px(geometry["parent_gap"].as_f64().unwrap() as f32)
+        );
+        assert_eq!(
+            cx.debug_bounds("about-logo").unwrap().size,
+            size(px(66.), px(66.))
+        );
+        for id in ["about-portrait-0", "about-portrait-1"] {
+            assert_eq!(cx.debug_bounds(id).unwrap().size, size(px(52.), px(52.)));
+        }
+        for id in ["about-lvy", "about-ryo"] {
+            let bounds = cx.debug_bounds(id).unwrap();
+            assert_eq!(bounds.size.height, px(76.));
+            assert_eq!(bounds.size.width, px(380.));
+        }
+        cx.simulate_keystrokes("escape");
+        assert_eq!(more.read_with(cx, |m, _| m.settings), SettingsPage::Menu);
+        assert!(cx.update(|window, cx| more.read(cx).focus[7].is_focused(window)));
+    }
+
+    #[gpui::test]
+    fn about_links_dispatch_only_explicit_mouse_or_keyboard_on_test_platform(
+        cx: &mut TestAppContext,
+    ) {
+        let (more, cx) =
+            cx.add_window_view(|_, cx| More::new(VoicePreference::Feminine, None, None, cx));
+        cx.simulate_resize(size(px(420.), px(1200.)));
+        cx.run_until_parked();
+        for id in ["more-settings", "settings-about"] {
+            let bounds = cx.debug_bounds(id).unwrap();
+            cx.simulate_click(bounds.center(), Default::default());
+        }
+        assert_eq!(cx.opened_url(), None);
+        for (id, url) in [
+            ("about-lvy", "https://github.com/HaoduyouduDev"),
+            ("about-ryo", "https://github.com/RyouDYFZ"),
+            (
+                "about-repository",
+                "https://github.com/project-pitchee/Pitchee-Android",
+            ),
+            ("about-core", "https://github.com/Project-Pitchee/Core"),
+            ("about-port-author", "https://github.com/scclie"),
+            (
+                "about-port-repository",
+                "https://github.com/scclie/pitchee-desktop-rs",
+            ),
+        ] {
+            cx.simulate_keystrokes("down");
+            let marker = "https://example.invalid/about-marker";
+            cx.update(|_, cx| cx.open_url(marker));
+            let bounds = cx.debug_bounds(id).unwrap();
+            cx.simulate_click(bounds.center(), Default::default());
+            assert_eq!(cx.opened_url().as_deref(), Some(url));
+            assert_eq!(
+                more.read_with(cx, |m, _| (m.page, m.settings)),
+                (MorePage::Settings, SettingsPage::About)
+            );
+            for key in ["enter", "space"] {
+                cx.update(|_, cx| cx.open_url(marker));
+                cx.simulate_event(KeyDownEvent {
+                    keystroke: Keystroke::parse(key).unwrap(),
+                    is_held: false,
+                });
+                assert_eq!(cx.opened_url().as_deref(), Some(url));
+                // a different test-platform marker makes a duplicate keyup dispatch observable
+                cx.update(|_, cx| cx.open_url(marker));
+                cx.simulate_event(gpui::KeyUpEvent {
+                    keystroke: Keystroke::parse(key).unwrap(),
+                });
+                cx.simulate_event(KeyDownEvent {
+                    keystroke: Keystroke::parse(key).unwrap(),
+                    is_held: true,
+                });
+                assert_eq!(cx.opened_url().as_deref(), Some(marker));
+            }
+        }
+        cx.simulate_keystrokes("alt-left");
+        assert!(cx.update(|window, cx| more.read(cx).focus[7].is_focused(window)));
+    }
+
+    #[gpui::test]
+    fn about_entry_resize_palette_render_and_narrow_reveal_do_not_open_urls(
+        cx: &mut TestAppContext,
+    ) {
+        let (more, cx) =
+            cx.add_window_view(|_, cx| More::new(VoicePreference::Feminine, None, None, cx));
+        cx.simulate_resize(size(px(320.), px(400.)));
+        cx.update(|window, cx| {
+            more.update(cx, |m, cx| {
+                m.route(MorePage::Settings, SettingsPage::About, 0, window, cx);
+            })
+        });
+        cx.run_until_parked();
+        for (palette, _, _) in PALETTES {
+            cx.update(|_, cx| {
+                more.update(cx, |m, cx| {
+                    m.palette = palette;
+                    cx.notify();
+                })
+            });
+            for width in [320., 599., 600., 1200.] {
+                cx.simulate_resize(size(px(width), px(400.)));
+                cx.run_until_parked();
+                assert_eq!(cx.opened_url(), None);
+            }
+        }
+        cx.simulate_resize(size(px(320.), px(400.)));
+        for id in [
+            "about-lvy",
+            "about-ryo",
+            "about-repository",
+            "about-core",
+            "about-port-author",
+            "about-port-repository",
+        ] {
+            cx.simulate_keystrokes("tab");
+            let bounds = cx.debug_bounds(id).unwrap();
+            assert!(
+                bounds.top() >= px(0.) && bounds.bottom() <= px(400.),
+                "{id}: {bounds:?}"
+            );
+            assert!(
+                bounds.left() >= px(0.) && bounds.right() <= px(320.),
+                "{id}: {bounds:?}"
+            );
+        }
+        for width in [1200., 599., 600., 320.] {
+            cx.simulate_resize(size(px(width), px(300.)));
+            cx.refresh().unwrap();
+            cx.run_until_parked();
+            let bounds = cx.debug_bounds("about-port-repository").unwrap();
+            assert!(
+                bounds.top() >= px(0.) && bounds.bottom() <= px(300.),
+                "resize must retain visible focused port repository link: {bounds:?}"
+            );
+            assert!(cx.update(|window, cx| more.read(cx).focus[6].is_focused(window)));
+        }
+        cx.simulate_resize(size(px(320.), px(400.)));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        let bounds = cx.debug_bounds("settings-about").unwrap();
+        assert!(
+            bounds.top() >= px(0.) && bounds.bottom() <= px(400.),
+            "restored about menu row: {bounds:?}, {:?}",
+            more.read_with(cx, |m, _| (
+                m.settings,
+                m.scroll.offset(),
+                m.scroll.bounds_for_item(14)
+            ))
+        );
+        assert_eq!(cx.opened_url(), None);
+    }
 
     #[gpui::test]
     fn source_theme_rows_have_full_width_light_seed_geometry(cx: &mut TestAppContext) {

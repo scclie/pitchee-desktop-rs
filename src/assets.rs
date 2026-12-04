@@ -2,6 +2,9 @@ use gpui::{AssetSource, Result, SharedString};
 use std::borrow::Cow;
 
 pub const LOGO_PATH: &str = "images/pitchee_logo.png";
+pub const AUTHOR_LVY_PATH: &str = "images/author_lvy_zhan.jpg";
+pub const AUTHOR_RYO_PATH: &str = "images/author_ryo_feng.jpg";
+pub const AUTHOR_SCCLIE_PATH: &str = "images/author_scclie.png";
 
 macro_rules! icons {
     ($($variant:ident => $name:literal),+ $(,)?) => {
@@ -60,6 +63,12 @@ impl AssetSource for EmbeddedAssets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
         let bytes = if path == LOGO_PATH {
             Some(include_bytes!("../assets/images/pitchee_logo.png").as_slice())
+        } else if path == AUTHOR_LVY_PATH {
+            Some(include_bytes!("../assets/images/author_lvy_zhan.jpg").as_slice())
+        } else if path == AUTHOR_RYO_PATH {
+            Some(include_bytes!("../assets/images/author_ryo_feng.jpg").as_slice())
+        } else if path == AUTHOR_SCCLIE_PATH {
+            Some(include_bytes!("../assets/images/author_scclie.png").as_slice())
         } else {
             Icon::ALL
                 .iter()
@@ -73,7 +82,12 @@ impl AssetSource for EmbeddedAssets {
         let mut paths: Vec<_> = Icon::ALL
             .iter()
             .map(|icon| icon.path())
-            .chain([LOGO_PATH])
+            .chain([
+                LOGO_PATH,
+                AUTHOR_LVY_PATH,
+                AUTHOR_RYO_PATH,
+                AUTHOR_SCCLIE_PATH,
+            ])
             .filter(|path| path.starts_with(prefix))
             .collect();
         paths.sort_unstable();

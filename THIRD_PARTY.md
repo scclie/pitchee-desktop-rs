@@ -5,7 +5,7 @@ this project is licensed GPL-3.0-only, see [LICENSE](LICENSE)
 ## Pitchee sources
 
 the design, copy, icons and logo come from [Pitchee-Android at revision 28d5bc57c3461da79d778c4376b5eb223ba5faae](https://github.com/Project-Pitchee/Pitchee-Android/tree/28d5bc57c3461da79d778c4376b5eb223ba5faae), licensed GPL-3.0-only under its [original license](https://github.com/Project-Pitchee/Pitchee-Android/blob/28d5bc57c3461da79d778c4376b5eb223ba5faae/LICENSE)
-original notices remain applicable, with no separate permissive license asserted for the graphics or logo
+original notices remain applicable, including the unchanged author portraits, with no separate permissive license asserted for the graphics or logo
 
 the native engine and project-trained models come from [Pitchee Core 0.5.0 at revision cbee33f53f9730171d191dc377b4db03cec94071](https://github.com/Project-Pitchee/Core/tree/cbee33f53f9730171d191dc377b4db03cec94071), licensed GPL-3.0-only under its [original license](https://github.com/Project-Pitchee/Core/blob/cbee33f53f9730171d191dc377b4db03cec94071/LICENSE)
 Core's license is installed at `share/pitchee/LICENSE`, and its original README with model attributions at `share/doc/pitchee-core/README.md`

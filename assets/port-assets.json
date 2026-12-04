@@ -1,0 +1,15 @@
+{
+  "files": [
+    {
+      "name": "scclie",
+      "profile_url": "https://github.com/scclie",
+      "api_url": "https://api.github.com/users/scclie",
+      "github_user_id": 59151352,
+      "avatar_url": "https://avatars.githubusercontent.com/u/59151352?v=4",
+      "retrieved": "2026-12-04",
+      "output": "images/author_scclie.png",
+      "sha256": "35ed40a629dc8af5b2e62afceea33459da23dcba3560c5bc51fa25ce0c85870c",
+      "permission": "public profile avatar used with the user's explicit authorization, no permissive license asserted"
+    }
+  ]
+}

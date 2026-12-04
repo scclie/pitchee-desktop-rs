@@ -1,5 +1,7 @@
 use gpui::{Application, AssetSource, Image, ImageFormat};
-use pitchee_desktop_rs::assets::{EmbeddedAssets, Icon, LOGO_PATH};
+use pitchee_desktop_rs::assets::{
+    AUTHOR_LVY_PATH, AUTHOR_RYO_PATH, AUTHOR_SCCLIE_PATH, EmbeddedAssets, Icon, LOGO_PATH,
+};
 use roxmltree::{Document, Node};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -125,7 +127,7 @@ fn pinned_sources_registry_manifest_and_embedded_bytes_match() {
     assert_eq!(manifest["revision"], PIN);
     let files = manifest["files"].as_array().unwrap();
     let originals = index["files"].as_array().unwrap();
-    assert_eq!(originals.len(), 29);
+    assert_eq!(originals.len(), 31);
     assert_eq!(files.len(), originals.len());
     assert_eq!(Icon::ALL.len(), 28);
     let paths: BTreeSet<_> = Icon::ALL.iter().map(|icon| icon.path()).collect();
@@ -156,9 +158,13 @@ fn pinned_sources_registry_manifest_and_embedded_bytes_match() {
                 Document::parse(svg).unwrap().root_element(),
             );
         } else {
-            assert_eq!(output, LOGO_PATH);
             assert_eq!(hash(&bytes), original["sha256"].as_str().unwrap());
-            assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+            if output == LOGO_PATH {
+                assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+            } else {
+                assert!([AUTHOR_LVY_PATH, AUTHOR_RYO_PATH].contains(&output));
+                assert!(bytes.starts_with(b"\xff\xd8\xff"));
+            }
         }
     }
 }
@@ -167,7 +173,12 @@ fn pinned_sources_registry_manifest_and_embedded_bytes_match() {
 fn listings_are_sorted_literal_prefixes_without_fallback_reads() {
     let assets = EmbeddedAssets;
     let mut expected: Vec<_> = Icon::ALL.iter().map(|icon| icon.path()).collect();
-    expected.push(LOGO_PATH);
+    expected.extend([
+        LOGO_PATH,
+        AUTHOR_LVY_PATH,
+        AUTHOR_RYO_PATH,
+        AUTHOR_SCCLIE_PATH,
+    ]);
     expected.sort();
     for prefix in ["", "icons/", "icons/ic_rewind", "images/", LOGO_PATH] {
         let listed = assets.list(prefix).unwrap();
@@ -204,6 +215,39 @@ fn every_icon_rasterizes_headlessly_with_actual_gpui() {
     Application::headless().run(|cx| {
         let assets = EmbeddedAssets;
         let renderer = cx.svg_renderer();
+        let port: Value = serde_json::from_str(include_str!("fixtures/port_about.json")).unwrap();
+        let provenance: Value =
+            serde_json::from_str(include_str!("../assets/port-assets.json")).unwrap();
+        let bytes = assets.load(AUTHOR_SCCLIE_PATH).unwrap().unwrap();
+        assert_eq!(hash(&bytes), port["sha256"]);
+        assert_eq!(hash(&bytes), provenance["files"][0]["sha256"]);
+        assert_eq!(provenance["files"][0]["output"], port["image"]);
+        assert_eq!(provenance["files"][0]["profile_url"], port["profile"]);
+        assert_eq!(provenance["files"][0]["retrieved"], port["retrieved"]);
+        let image = Image::from_bytes(ImageFormat::Png, bytes.to_vec())
+            .to_image_data(renderer.clone())
+            .unwrap();
+        assert_eq!((image.size(0).width.0, image.size(0).height.0), (320, 320));
+        assert!(!image.as_bytes(0).unwrap().is_empty());
+        let fixture: Value =
+            serde_json::from_str(include_str!("fixtures/android_about.json")).unwrap();
+        for author in fixture["authors"].as_array().unwrap() {
+            let bytes = assets.load(author[2].as_str().unwrap()).unwrap().unwrap();
+            assert_eq!(hash(&bytes), author[3].as_str().unwrap());
+            let image = Image::from_bytes(ImageFormat::Jpeg, bytes.to_vec())
+                .to_image_data(renderer.clone())
+                .unwrap();
+            assert!(image.size(0).width.0 > 52 && image.size(0).height.0 > 52);
+            assert!(
+                image
+                    .as_bytes(0)
+                    .unwrap()
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .all(|pixel| pixel[3] == 255)
+            );
+        }
         let mut sheet = vec![255u8; 7 * 48 * 4 * 48 * 3];
         for (index, icon) in Icon::ALL.iter().enumerate() {
             let bytes = assets.load(icon.path()).unwrap().unwrap();
