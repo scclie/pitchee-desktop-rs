@@ -1,6 +1,6 @@
 //! one outstanding request, including an unread completion, per frontend
 use crate::{
-    core::{Analyzer, CoreError},
+    core::{Analyzer, AnalyzerOptions, CoreError, ScoreProfile},
     result::{AnalysisResult, ResultError},
 };
 use std::{
@@ -17,6 +17,7 @@ pub struct RequestId(u64);
 pub struct Completion {
     pub id: RequestId,
     pub path: PathBuf,
+    pub profile: ScoreProfile,
     pub result: Result<AnalysisResult, AnalysisError>,
 }
 
@@ -50,28 +51,46 @@ pub struct AnalysisWorker {
 struct Request {
     id: RequestId,
     path: PathBuf,
+    profile: ScoreProfile,
 }
 
 trait Analyze {
-    fn analyze(&mut self, path: &Path) -> Result<String, CoreError>;
+    fn analyze(&mut self, path: &Path, profile: ScoreProfile) -> Result<String, CoreError>;
 }
 
 impl Analyze for Analyzer {
-    fn analyze(&mut self, path: &Path) -> Result<String, CoreError> {
-        self.analyze_wav(path)
+    fn analyze(&mut self, path: &Path, profile: ScoreProfile) -> Result<String, CoreError> {
+        self.analyze_wav_with_profile(path, profile)
     }
 }
 
 impl AnalysisWorker {
     /// starts a thread without waiting for models, which load on its first request
     pub fn start(models: PathBuf) -> io::Result<Self> {
-        Self::spawn(move || Analyzer::new(&models))
+        Self::start_with_options(models, AnalyzerOptions::legacy())
+    }
+
+    /// captures immutable options, creating the analyzer lazily on its owner thread
+    pub fn start_with_options(models: PathBuf, options: AnalyzerOptions) -> io::Result<Self> {
+        Self::spawn_with_options(options, move |options| {
+            Analyzer::new_with_options(&models, options)
+        })
     }
 
     /// accepts one owned path, with ids increasing within this worker's lifetime
     ///
     /// busy includes a completed request whose completion has not been consumed
     pub fn submit(&mut self, path: PathBuf) -> Result<RequestId, WorkerError> {
+        self.submit_with_profile(path, ScoreProfile::Feminization)
+    }
+
+    /// snapshots the profile with the owned path, including in error completions
+    /// busy includes an unread completion and ids remain worker-local
+    pub fn submit_with_profile(
+        &mut self,
+        path: PathBuf,
+        profile: ScoreProfile,
+    ) -> Result<RequestId, WorkerError> {
         let requests = self.requests.as_ref().ok_or(WorkerError::Shutdown)?;
         if self.disconnected || self.thread.is_finished() {
             self.disconnected = true;
@@ -83,7 +102,7 @@ impl AnalysisWorker {
         }
         let number = self.next_id.ok_or(WorkerError::IdExhausted)?;
         let id = RequestId(number);
-        match requests.try_send(Request { id, path }) {
+        match requests.try_send(Request { id, path, profile }) {
             Ok(()) => {
                 self.busy = true;
                 self.next_id = number.checked_add(1);
@@ -127,9 +146,9 @@ impl AnalysisWorker {
         self.requests.take();
     }
 
-    fn spawn<F, A>(mut factory: F) -> io::Result<Self>
+    fn spawn_with_options<F, A>(options: AnalyzerOptions, mut factory: F) -> io::Result<Self>
     where
-        F: FnMut() -> Result<A, CoreError> + Send + 'static,
+        F: FnMut(AnalyzerOptions) -> Result<A, CoreError> + Send + 'static,
         A: Analyze + 'static,
     {
         let (requests, incoming) = mpsc::sync_channel::<Request>(1);
@@ -143,12 +162,13 @@ impl AnalysisWorker {
                     let result = (|| {
                         if analyzer.is_none() {
                             // one initialization attempt per request, no automatic retry loop
-                            analyzer = Some(factory().map_err(AnalysisError::Initialization)?);
+                            analyzer =
+                                Some(factory(options).map_err(AnalysisError::Initialization)?);
                         }
                         let json = analyzer
                             .as_mut()
                             .unwrap()
-                            .analyze(&request.path)
+                            .analyze(&request.path, request.profile)
                             .map_err(AnalysisError::Inference)?;
                         AnalysisResult::parse(&json).map_err(AnalysisError::Decode)
                     })();
@@ -157,6 +177,7 @@ impl AnalysisWorker {
                         .send(Completion {
                             id: request.id,
                             path: request.path,
+                            profile: request.profile,
                             result,
                         })
                         .is_err()
@@ -176,12 +197,12 @@ impl AnalysisWorker {
     }
 
     #[cfg(test)]
-    fn with_factory<F, A>(factory: F) -> io::Result<Self>
+    fn with_factory<F, A>(mut factory: F) -> io::Result<Self>
     where
         F: FnMut() -> Result<A, CoreError> + Send + 'static,
         A: Analyze + 'static,
     {
-        Self::spawn(factory)
+        Self::spawn_with_options(AnalyzerOptions::legacy(), move |_| factory())
     }
 }
 
@@ -198,6 +219,169 @@ mod tests {
     const TIMEOUT: Duration = Duration::from_secs(5);
     const JSON: &str = include_str!("../tests/fixtures/result.json");
 
+    struct ProfileAnalyzer {
+        owner: Rc<ThreadId>,
+        calls: Sender<(PathBuf, crate::core::ScoreProfile, ThreadId)>,
+    }
+
+    impl Analyze for ProfileAnalyzer {
+        fn analyze(
+            &mut self,
+            path: &Path,
+            profile: crate::core::ScoreProfile,
+        ) -> Result<String, CoreError> {
+            assert_eq!(*self.owner, thread::current().id());
+            self.calls
+                .send((path.to_owned(), profile, thread::current().id()))
+                .unwrap();
+            Ok(match profile {
+                crate::core::ScoreProfile::Feminization => {
+                    include_str!("../tests/fixtures/native-feminization.json")
+                }
+                crate::core::ScoreProfile::Masculinization => {
+                    include_str!("../tests/fixtures/native-masculinization.json")
+                }
+            }
+            .into())
+        }
+    }
+
+    #[test]
+    fn options_are_lazy_and_profiles_are_owned_request_snapshots_on_one_analyzer() {
+        use crate::core::{AnalyzerOptions, ScoreProfile};
+        let frontend = thread::current().id();
+        let options = AnalyzerOptions::new(7, 80.0, 420.0, 0.7).unwrap();
+        let (created, creates) = mpsc::channel();
+        let (calls, called) = mpsc::channel();
+        let mut worker = AnalysisWorker::spawn_with_options(options, move |captured| {
+            created.send((captured, thread::current().id())).unwrap();
+            Ok(ProfileAnalyzer {
+                owner: Rc::new(thread::current().id()),
+                calls: calls.clone(),
+            })
+        })
+        .unwrap();
+        assert!(creates.try_recv().is_err());
+        let mut previous = None;
+        for (index, profile) in [
+            ScoreProfile::Feminization,
+            ScoreProfile::Masculinization,
+            ScoreProfile::Feminization,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let path = PathBuf::from(format!("{index}.wav"));
+            let mut selected = profile;
+            let id = worker.submit_with_profile(path.clone(), selected).unwrap();
+            selected = ScoreProfile::Masculinization;
+            assert_eq!(
+                worker.submit_with_profile("busy.wav".into(), selected),
+                Err(WorkerError::Busy)
+            );
+            let (seen_path, seen_profile, owner) = called.recv_timeout(TIMEOUT).unwrap();
+            assert_eq!((seen_path, seen_profile), (path.clone(), profile));
+            assert_ne!(owner, frontend);
+            let done = completion(&mut worker);
+            assert_eq!((done.id, done.path, done.profile), (id, path, profile));
+            assert!(previous.is_none_or(|old| id > old));
+            previous = Some(id);
+            let result = done.result.unwrap();
+            assert_eq!(result.score_profile, profile.json_name());
+            let expected = if profile == ScoreProfile::Feminization {
+                (210.0, 80.0, 85.0, 78.0)
+            } else {
+                (120.0, 30.0, 65.0, 72.0)
+            };
+            assert_eq!(
+                (
+                    result.mean_hz.unwrap(),
+                    result.vfp,
+                    result.naturalness,
+                    result.composite
+                ),
+                expected
+            );
+            assert_eq!(result.windows.len(), 1);
+        }
+        let (captured, owner) = creates.recv_timeout(TIMEOUT).unwrap();
+        assert_eq!(captured, options);
+        assert_ne!(owner, frontend);
+        assert!(creates.try_recv().is_err());
+    }
+
+    #[test]
+    fn submit_alone_detects_panics_and_clears_busy() {
+        for during_init in [true, false] {
+            let (events, _rx) = mpsc::channel();
+            let mut worker = AnalysisWorker::with_factory(move || {
+                assert!(!during_init, "test initialization panic");
+                Ok(analyzer(events.clone(), |_| panic!("test inference panic")))
+            })
+            .unwrap();
+            worker.submit("panic.wav".into()).unwrap();
+            let deadline = Instant::now() + TIMEOUT;
+            while !worker.thread.is_finished() {
+                assert!(Instant::now() < deadline);
+                thread::yield_now();
+            }
+            assert_eq!(
+                worker.submit_with_profile(
+                    "later.wav".into(),
+                    crate::core::ScoreProfile::Masculinization
+                ),
+                Err(WorkerError::Disconnected)
+            );
+            assert!(!worker.busy);
+        }
+    }
+
+    #[test]
+    fn unread_completion_keeps_the_slot_busy_for_both_submit_methods() {
+        let (mut worker, _events) = simple_worker();
+        let id = worker
+            .submit_with_profile("one.wav".into(), ScoreProfile::Masculinization)
+            .unwrap();
+        let (relay, unread) = mpsc::sync_channel(1);
+        let original = std::mem::replace(&mut worker.completions, unread);
+        let done = original.recv_timeout(TIMEOUT).unwrap();
+        // relay a real completion to make its unread state deterministic
+        relay.send(done).unwrap();
+        assert_eq!(worker.submit("two.wav".into()), Err(WorkerError::Busy));
+        assert_eq!(
+            worker.submit_with_profile("two.wav".into(), ScoreProfile::Feminization),
+            Err(WorkerError::Busy)
+        );
+        let done = worker.try_recv().unwrap().unwrap();
+        assert_eq!((done.id, done.profile), (id, ScoreProfile::Masculinization));
+        worker.completions = original;
+        assert!(worker.submit("two.wav".into()).is_ok());
+        completion(&mut worker);
+    }
+
+    #[test]
+    fn request_ids_are_worker_local_and_exhaustion_does_not_wrap() {
+        let (mut first, _events) = simple_worker();
+        let (mut second, _other_events) = simple_worker();
+        assert_eq!(
+            first.submit("one.wav".into()).unwrap(),
+            second.submit("one.wav".into()).unwrap()
+        );
+        completion(&mut first);
+        first.next_id = Some(u64::MAX);
+        assert_eq!(
+            first.submit_with_profile("last.wav".into(), ScoreProfile::Masculinization),
+            Ok(RequestId(u64::MAX))
+        );
+        completion(&mut first);
+        assert_eq!(
+            first.submit("wrapped.wav".into()),
+            Err(WorkerError::IdExhausted)
+        );
+        assert!(!first.busy);
+        completion(&mut second);
+    }
+
     type TestAction = Box<dyn FnMut(&Path) -> Result<String, CoreError>>;
 
     struct TestAnalyzer {
@@ -207,7 +391,7 @@ mod tests {
     }
 
     impl Analyze for TestAnalyzer {
-        fn analyze(&mut self, path: &Path) -> Result<String, CoreError> {
+        fn analyze(&mut self, path: &Path, _profile: ScoreProfile) -> Result<String, CoreError> {
             assert_eq!(*self.owner, thread::current().id());
             self.events.send(("call", thread::current().id())).unwrap();
             (self.action)(path)
@@ -260,6 +444,7 @@ mod tests {
         let done = completion(&mut worker);
         assert_eq!(done.id, first);
         assert_eq!(done.path, PathBuf::from("first.wav"));
+        assert_eq!(done.profile, crate::core::ScoreProfile::Feminization);
         assert_eq!(done.result.unwrap().composite, 75.0);
         let second = worker.submit("second.wav".into()).unwrap();
         assert!(second > first);
@@ -337,11 +522,13 @@ mod tests {
         let mut previous = None;
         for stage in 0..4 {
             let path = PathBuf::from(format!("{stage}.wav"));
-            let id = worker.submit(path.clone()).unwrap();
+            let profile = crate::core::ScoreProfile::Masculinization;
+            let id = worker.submit_with_profile(path.clone(), profile).unwrap();
             assert!(previous.is_none_or(|old| id > old));
             previous = Some(id);
             let done = completion(&mut worker);
             assert_eq!((done.id, done.path), (id, path));
+            assert_eq!(done.profile, profile);
             match stage {
                 0 => assert!(matches!(done.result, Err(AnalysisError::Initialization(_)))),
                 1 => assert!(matches!(done.result, Err(AnalysisError::Inference(_)))),

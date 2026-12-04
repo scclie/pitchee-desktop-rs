@@ -1,4 +1,4 @@
-use pitchee_desktop_rs::core::{Analyzer, CoreError};
+use pitchee_desktop_rs::core::{Analyzer, AnalyzerOptions, CoreError, ScoreProfile};
 use std::path::{Path, PathBuf};
 
 fn models() -> PathBuf {
@@ -28,6 +28,8 @@ fn invalid_models_return_error() {
 #[test]
 fn valid_library_and_all_models_load() {
     Analyzer::new(&models()).expect("real Core and all six ONNX models must initialize");
+    Analyzer::new_with_options(&models(), AnalyzerOptions::android_defaults())
+        .expect("opt-in Android options initialize the same pinned models");
 }
 
 #[test]
@@ -41,13 +43,36 @@ fn interior_nul_paths_return_error() {
 
 #[test]
 fn missing_wav_returns_error_and_analyzer_remains_usable() {
-    let mut analyzer = Analyzer::new(&models()).expect("Core initialization");
-    for _ in 0..2 {
+    let options = AnalyzerOptions::new(3, 80.0, 420.0, 0.7).unwrap();
+    let mut analyzer = Analyzer::new_with_options(&models(), options).expect("Core initialization");
+    for profile in [ScoreProfile::Feminization, ScoreProfile::Masculinization] {
         assert!(
             analyzer
-                .analyze_wav(Path::new("/nonexistent/pitchee.wav"))
+                .analyze_wav_with_profile(Path::new("/nonexistent/pitchee.wav"), profile)
                 .is_err()
         );
+    }
+}
+
+#[test]
+fn options_aware_native_worker_correlates_both_profile_errors() {
+    use pitchee_desktop_rs::worker::{AnalysisError, AnalysisWorker};
+    use std::time::{Duration, Instant};
+    let options = AnalyzerOptions::new(3, 80.0, 420.0, 0.7).unwrap();
+    let mut worker = AnalysisWorker::start_with_options(models(), options).unwrap();
+    for profile in [ScoreProfile::Feminization, ScoreProfile::Masculinization] {
+        let path = PathBuf::from("/nonexistent/pitchee.wav");
+        let id = worker.submit_with_profile(path.clone(), profile).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let done = loop {
+            if let Some(done) = worker.try_recv().unwrap() {
+                break done;
+            }
+            assert!(Instant::now() < deadline, "native initialization timed out");
+            std::thread::yield_now();
+        };
+        assert_eq!((done.id, done.path, done.profile), (id, path, profile));
+        assert!(matches!(done.result, Err(AnalysisError::Inference(_))));
     }
 }
 
@@ -83,14 +108,18 @@ fn silent_float32_wav_is_no_speech_not_a_successful_score() {
         .unwrap();
     file.write_all(&wav).unwrap();
     drop(file);
-    let mut analyzer = Analyzer::new(&models()).expect("Core initialization");
-    let result = analyzer.analyze_wav(&path);
+    let options = AnalyzerOptions::new(3, 80.0, 420.0, 0.7).unwrap();
+    let mut analyzer = Analyzer::new_with_options(&models(), options).expect("Core initialization");
+    let results = [ScoreProfile::Feminization, ScoreProfile::Masculinization]
+        .map(|profile| (profile, analyzer.analyze_wav_with_profile(&path, profile)));
     std::fs::remove_file(&path).unwrap();
-    eprintln!("Actual silence rejection (not speech inference): {result:?}");
-    assert!(
-        matches!(result, Err(CoreError::Status { code: 5, .. })),
-        "expected NO_SPEECH for silence, got {result:?}"
-    );
+    for (profile, result) in results {
+        eprintln!("Actual silence rejection for {profile:?} (not speech inference): {result:?}");
+        assert!(
+            matches!(result, Err(CoreError::Status { code: 5, .. })),
+            "expected NO_SPEECH for silence, got {result:?}"
+        );
+    }
 }
 
 #[test]

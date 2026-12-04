@@ -3,6 +3,8 @@
 //! create and use each analyzer on the same worker thread. only load trusted
 //! libraries: dynamic loading executes native code in this process
 use libloading::Library;
+mod options;
+pub use options::{AnalyzerOptions, OptionsError, ScoreProfile, android_threads_for_processors};
 use std::{
     error::Error,
     ffi::{CStr, CString, c_char, c_void},
@@ -102,13 +104,27 @@ pub struct Analyzer {
 impl Analyzer {
     /// loads the library named by `PITCHEE_CORE_LIBRARY`, usually set by the Nix wrapper
     pub fn new(models: &Path) -> Result<Self, CoreError> {
+        Self::new_with_options(models, AnalyzerOptions::legacy())
+    }
+
+    /// loads the configured trusted library with validated creation-time settings
+    pub fn new_with_options(models: &Path, options: AnalyzerOptions) -> Result<Self, CoreError> {
         let library =
             std::env::var_os("PITCHEE_CORE_LIBRARY").ok_or(CoreError::MissingLibraryPath)?;
-        Self::with_library_path(Path::new(&library), models)
+        Self::with_library_path_and_options(Path::new(&library), models, options)
     }
 
     /// the caller must choose a trusted build with the pinned ABI
     pub fn with_library_path(library: &Path, models: &Path) -> Result<Self, CoreError> {
+        Self::with_library_path_and_options(library, models, AnalyzerOptions::legacy())
+    }
+
+    /// the library must implement the pinned ABI, coreml stays disabled
+    pub fn with_library_path_and_options(
+        library: &Path,
+        models: &Path,
+        options: AnalyzerOptions,
+    ) -> Result<Self, CoreError> {
         // reject interior NULs in either Unix path before dlopen can run native code
         let _library_path = path_string(library)?;
         let models = path_string(models)?;
@@ -138,11 +154,11 @@ impl Analyzer {
         let status = unsafe {
             create(
                 models.as_ptr(),
-                2,
+                options.threads(),
                 0,
-                75.0,
-                600.0,
-                0.9,
+                options.min_f0_hz(),
+                options.max_f0_hz(),
+                options.min_confidence(),
                 &mut handle,
                 error.as_mut_ptr(),
                 error.len(),
@@ -169,16 +185,25 @@ impl Analyzer {
     }
 
     pub fn analyze_wav(&mut self, path: &Path) -> Result<String, CoreError> {
+        self.analyze_wav_with_profile(path, ScoreProfile::Feminization)
+    }
+
+    /// reuses this analyzer when switching profiles, without changing its options
+    pub fn analyze_wav_with_profile(
+        &mut self,
+        path: &Path,
+        profile: ScoreProfile,
+    ) -> Result<String, CoreError> {
         let path = path_string(path)?;
         let mut json = ptr::null_mut();
         let mut error = [0; 4096];
         // SAFETY: unique access to the live analyzer. all buffers outlive this
-        // synchronous call, with profile 0 for feminization and no callback/user data
+        // synchronous call, with a typed profile and no callback or user data
         let status = unsafe {
             (self.analyze)(
                 self.handle.as_ptr(),
                 path.as_ptr(),
-                0,
+                profile as i32,
                 None,
                 ptr::null_mut(),
                 &mut json,

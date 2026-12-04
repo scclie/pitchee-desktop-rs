@@ -19,6 +19,15 @@ pub enum VoicePreference {
     Feminine,
 }
 
+impl From<VoicePreference> for crate::core::ScoreProfile {
+    fn from(preference: VoicePreference) -> Self {
+        match preference {
+            VoicePreference::Masculine => Self::Masculinization,
+            VoicePreference::Feminine => Self::Feminization,
+        }
+    }
+}
+
 impl VoicePreference {
     pub const ALL: [Self; 2] = [Self::Masculine, Self::Feminine];
 

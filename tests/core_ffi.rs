@@ -1,5 +1,5 @@
 use libloading::Library;
-use pitchee_desktop_rs::core::{Analyzer, CoreError};
+use pitchee_desktop_rs::core::{Analyzer, AnalyzerOptions, CoreError, ScoreProfile};
 use std::{
     path::{Path, PathBuf},
     process::Command,
@@ -120,4 +120,45 @@ fn malformed_abi_responses_preserve_ownership_and_return_errors() {
         sole_owner.analyze_wav(Path::new("valid")).unwrap(),
         "{\"fixture\":true}"
     );
+    drop(sole_owner);
+
+    let library = unsafe { Library::new(&library_path) }.unwrap();
+    let created =
+        unsafe { library.get::<unsafe extern "C" fn() -> i32>(b"fixture_created\0") }.unwrap();
+    for (symbol, profile) in [
+        (
+            b"fixture_feminization\0".as_slice(),
+            ScoreProfile::Feminization,
+        ),
+        (
+            b"fixture_masculinization\0".as_slice(),
+            ScoreProfile::Masculinization,
+        ),
+    ] {
+        let value = unsafe { library.get::<unsafe extern "C" fn() -> i32>(symbol) }.unwrap();
+        assert_eq!(unsafe { value() }, profile as i32);
+    }
+    let before = unsafe { created() };
+    let invalid = AnalyzerOptions::new(0, 75.0, 350.0, 0.9).map(|options| {
+        Analyzer::with_library_path_and_options(&library_path, Path::new("alternate"), options)
+    });
+    assert!(invalid.is_err());
+    assert_eq!(unsafe { created() }, before);
+    let options = AnalyzerOptions::new(7, 80.0, 420.0, 0.7).unwrap();
+    let mut alternate =
+        Analyzer::with_library_path_and_options(&library_path, Path::new("alternate"), options)
+            .unwrap();
+    for (path, profile) in [
+        ("valid", ScoreProfile::Feminization),
+        ("masculine", ScoreProfile::Masculinization),
+        ("valid", ScoreProfile::Feminization),
+    ] {
+        assert_eq!(
+            alternate
+                .analyze_wav_with_profile(Path::new(path), profile)
+                .unwrap(),
+            "{\"fixture\":true}"
+        );
+    }
+    assert_eq!(unsafe { created() }, before + 1);
 }
