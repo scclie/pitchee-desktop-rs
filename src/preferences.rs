@@ -174,13 +174,19 @@ impl ConfigStore {
     }
 
     fn load_file(path: &Path) -> io::Result<Snapshot> {
+        Self::snapshot(&Self::load_document(path)?)
+    }
+
+    fn load_document(path: &Path) -> io::Result<serde_json::Value> {
         let mut file = match OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
             .open(path)
         {
             Ok(file) => file,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Snapshot::default()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Ok(serde_json::json!({}));
+            }
             Err(error) => return Err(error),
         };
         let metadata = file.metadata()?;
@@ -197,6 +203,11 @@ impl ConfigStore {
         file.read_to_end(&mut bytes)?;
         let value: serde_json::Value = serde_json::from_slice(&bytes)
             .map_err(|_| io::Error::other("voice preferences contain invalid json"))?;
+        Self::snapshot(&value)?;
+        Ok(value)
+    }
+
+    fn snapshot(value: &serde_json::Value) -> io::Result<Snapshot> {
         let object = value
             .as_object()
             .ok_or_else(|| io::Error::other("voice preferences must be a json object"))?;
@@ -233,6 +244,25 @@ impl ConfigStore {
     fn complete_with_parent_sync(
         &self,
         preference: VoicePreference,
+        sync_parent: impl FnMut(&Path) -> io::Result<()>,
+    ) -> io::Result<Snapshot> {
+        self.write_preference(preference, true, sync_parent)
+    }
+
+    pub fn update_preference(&self, preference: VoicePreference) -> io::Result<Snapshot> {
+        self.write_preference(preference, false, |parent| {
+            OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_DIRECTORY)
+                .open(parent)?
+                .sync_all()
+        })
+    }
+
+    fn write_preference(
+        &self,
+        preference: VoicePreference,
+        complete: bool,
         mut sync_parent: impl FnMut(&Path) -> io::Result<()>,
     ) -> io::Result<Snapshot> {
         // clones retain failed mkdir syncs and serialize their save sequences off the gui thread
@@ -244,17 +274,18 @@ impl ConfigStore {
         let directory = self.directory()?;
         let path = self.anchored_path(&directory)?;
         // retry must never replace a corrupt or unsafe existing preference file
-        Self::load_file(&path)?;
+        let mut document = Self::load_document(&path)?;
+        document["voice_preference"] = preference.raw_value().into();
+        if complete {
+            document["onboarding_completed_version"] = CURRENT_ONBOARDING_VERSION.into();
+        }
         // only entries created by this store need a parent sync and failures remain pending
         while let Some(parent) = pending_parents.last() {
             sync_parent(parent)?;
             pending_parents.pop();
         }
         let mut temporary = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
-        let bytes = serde_json::to_vec_pretty(&serde_json::json!({
-            "voice_preference": preference.raw_value(),
-            "onboarding_completed_version": CURRENT_ONBOARDING_VERSION,
-        }))?;
+        let bytes = serde_json::to_vec_pretty(&document)?;
         temporary.write_all(&bytes)?;
         temporary.flush()?;
         temporary.as_file().sync_all()?;
@@ -262,10 +293,7 @@ impl ConfigStore {
         close_file(file)?;
         temporary_path.persist(&path).map_err(|error| error.error)?;
         directory.sync_all()?;
-        Ok(Snapshot {
-            voice_preference: Some(preference),
-            onboarding_completed_version: CURRENT_ONBOARDING_VERSION,
-        })
+        Self::snapshot(&document)
     }
 }
 
@@ -282,6 +310,29 @@ fn close_file(file: File) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preference_update_retries_parent_syncs_shared_with_onboarding_clones() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = ConfigStore::new(
+            directory
+                .path()
+                .join("new/pitchee-desktop/voice_preferences.json"),
+        );
+        assert!(
+            store
+                .complete_with_parent_sync(VoicePreference::Feminine, |_| Err(io::Error::other(
+                    "injected sync failure"
+                )))
+                .is_err()
+        );
+        assert!(!store.pending_directory_parents.lock().unwrap().is_empty());
+        let clone = store.clone();
+        let snapshot = clone.update_preference(VoicePreference::Masculine).unwrap();
+        assert_eq!(snapshot.onboarding_completed_version, 0);
+        assert!(store.pending_directory_parents.lock().unwrap().is_empty());
+        assert_eq!(store.load().unwrap(), snapshot);
+    }
 
     #[test]
     fn first_save_syncs_parent_entries_before_writing_and_propagates_sync_failure() {

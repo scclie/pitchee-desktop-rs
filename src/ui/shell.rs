@@ -7,30 +7,124 @@ use crate::{
         typography::{BODY_LARGE, HEADLINE_MEDIUM},
     },
     navigation::{Destination, ShellLayout, appearance_mode},
+    preferences::VoicePreference,
 };
 use gpui::{
-    Context, FocusHandle, FontWeight, KeyDownEvent, Render, Subscription, Window, div, prelude::*,
-    px, rgba, svg,
+    Context, Entity, EventEmitter, FocusHandle, FontWeight, KeyDownEvent, Render, Subscription,
+    Window, div, prelude::*, px, rgba, svg,
 };
 
 pub struct Shell {
     selected: Destination,
     root_focus: FocusHandle,
     focus: [FocusHandle; 4],
+    more: Option<Entity<super::more::More>>,
+    more_subscription: Option<Subscription>,
+    goal: VoicePreference,
+    pending: Option<VoicePreference>,
+    error: Option<String>,
+    request: u64,
     _appearance: Subscription,
 }
+
+pub struct GoalUpdate {
+    pub request: u64,
+    pub preference: VoicePreference,
+}
+
+impl EventEmitter<GoalUpdate> for Shell {}
 
 impl Shell {
     pub fn new(selected: Destination, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let root_focus = cx.focus_handle().tab_index(-1).tab_stop(false);
         root_focus.focus(window);
-        Self {
+        let mut shell = Self {
             selected,
             root_focus,
             focus: std::array::from_fn(|index| {
                 cx.focus_handle().tab_index(index as isize).tab_stop(true)
             }),
-            _appearance: cx.observe_window_appearance(window, |_, _, cx| cx.notify()),
+            more: None,
+            more_subscription: None,
+            goal: VoicePreference::Feminine,
+            pending: None,
+            error: None,
+            request: 0,
+            _appearance: cx.observe_window_appearance(window, |shell, _, cx| {
+                shell.refresh_more(cx);
+                cx.notify();
+            }),
+        };
+        if selected == Destination::More {
+            shell.mount_more(cx);
+        }
+        shell
+    }
+
+    pub(crate) fn set_goal(&mut self, goal: VoicePreference, cx: &mut Context<Self>) {
+        self.goal = goal;
+        self.refresh_more(cx);
+    }
+
+    fn refresh_more(&self, cx: &mut Context<Self>) {
+        if let Some(more) = &self.more {
+            more.update(cx, |more, cx| {
+                more.saved(self.goal, self.pending, self.error.clone(), cx)
+            });
+        }
+    }
+
+    fn mount_more(&mut self, cx: &mut Context<Self>) {
+        let more =
+            cx.new(|cx| super::more::More::new(self.goal, self.pending, self.error.clone(), cx));
+        self.more_subscription = Some(cx.subscribe(
+            &more,
+            |shell, view, event: &super::more::PreferenceRequested, cx| {
+                if shell.more.as_ref() != Some(&view) || shell.pending.is_some() {
+                    return;
+                }
+                shell.request += 1;
+                shell.pending = Some(event.0);
+                shell.error = None;
+                cx.emit(GoalUpdate {
+                    request: shell.request,
+                    preference: event.0,
+                });
+            },
+        ));
+        self.more = Some(more);
+    }
+
+    pub(crate) fn goal_saved(
+        &mut self,
+        request: u64,
+        result: Result<VoicePreference, String>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.request != request || self.pending.is_none() {
+            return false;
+        }
+        self.pending = None;
+        match result {
+            Ok(goal) => {
+                self.goal = goal;
+                self.error = None;
+            }
+            Err(error) => self.error = Some(error),
+        }
+        self.refresh_more(cx);
+        cx.notify();
+        true
+    }
+
+    fn select(&mut self, destination: Destination, cx: &mut Context<Self>) {
+        if self.selected != destination {
+            self.more = None;
+            self.more_subscription = None;
+            self.selected = destination;
+            if destination == Destination::More {
+                self.mount_more(cx);
+            }
         }
     }
 
@@ -50,8 +144,11 @@ impl Shell {
                 } else {
                     window.focus_next();
                 }
+                if let Some(more) = &self.more {
+                    more.update(cx, |more, cx| more.reveal_focused_control(window, cx));
+                }
             }
-            "enter" | "space" if !event.is_held => self.selected = Destination::ALL[index],
+            "enter" | "space" if !event.is_held => self.select(Destination::ALL[index], cx),
             "left" if !rail => self.focus[(index + 3) % 4].focus(window),
             "right" if !rail => self.focus[(index + 1) % 4].focus(window),
             "up" if rail => self.focus[(index + 3) % 4].focus(window),
@@ -107,7 +204,7 @@ impl Render for Shell {
                 .min_w(px(0.))
                 .cursor_pointer()
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    this.selected = destination;
+                    this.select(destination, cx);
                     this.focus[index].focus(window);
                     cx.notify();
                 }))
@@ -161,9 +258,33 @@ impl Render for Shell {
                 )),
             );
         }
+        let body_content = if let Some(more) = &self.more {
+            div().size_full().child(more.clone()).into_any_element()
+        } else {
+            div()
+                .px(px(f32::from(SCREEN_COLUMN_HORIZONTAL_PADDING_DP)))
+                .py(px(f32::from(SCREEN_COLUMN_VERTICAL_PADDING_DP)))
+                .child(
+                    div()
+                        .text_size(px(f32::from(HEADLINE_MEDIUM.font_size_sp)))
+                        .line_height(px(f32::from(HEADLINE_MEDIUM.line_height_sp)))
+                        .font_weight(FontWeight::BOLD)
+                        .child(self.selected.label()),
+                )
+                .child(
+                    div()
+                        .mt(px(8.))
+                        .text_size(px(f32::from(BODY_LARGE.font_size_sp)))
+                        .line_height(px(f32::from(BODY_LARGE.line_height_sp)))
+                        .text_color(color(ThemeRole::OnSurfaceVariant))
+                        .child("this screen is being ported"),
+                )
+                .into_any_element()
+        };
         let body = div()
             .flex_1()
             .min_w(px(0.))
+            .min_h(px(0.))
             .h_full()
             .flex()
             .justify_center()
@@ -173,23 +294,8 @@ impl Render for Shell {
                     .debug_selector(|| "screen-body".into())
                     .w(px(layout.body_width))
                     .max_w_full()
-                    .px(px(f32::from(SCREEN_COLUMN_HORIZONTAL_PADDING_DP)))
-                    .py(px(f32::from(SCREEN_COLUMN_VERTICAL_PADDING_DP)))
-                    .child(
-                        div()
-                            .text_size(px(f32::from(HEADLINE_MEDIUM.font_size_sp)))
-                            .line_height(px(f32::from(HEADLINE_MEDIUM.line_height_sp)))
-                            .font_weight(FontWeight::BOLD)
-                            .child(self.selected.label()),
-                    )
-                    .child(
-                        div()
-                            .mt(px(8.))
-                            .text_size(px(f32::from(BODY_LARGE.font_size_sp)))
-                            .line_height(px(f32::from(BODY_LARGE.line_height_sp)))
-                            .text_color(color(ThemeRole::OnSurfaceVariant))
-                            .child("this screen is being ported"),
-                    ),
+                    .h_full()
+                    .child(body_content),
             );
         // keep the navigation subtree in one position in the dispatch tree
         let root = div()
@@ -225,6 +331,237 @@ mod tests {
     use super::*;
     use gpui::{KeyDownEvent, Keystroke, TestAppContext, point, size};
     use std::{cell::Cell, rc::Rc};
+
+    fn assert_navbar_entry_reveals(page: &str, reverse: bool, cx: &mut TestAppContext) {
+        let (shell, cx) =
+            cx.add_window_view(|window, cx| Shell::new(Destination::More, window, cx));
+        cx.simulate_resize(size(px(320.), px(480.)));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("tab tab tab tab tab");
+        if page != "more" {
+            cx.simulate_keystrokes("down down down down enter");
+            if page == "goal" {
+                cx.simulate_keystrokes("down down down enter");
+            }
+        }
+        let first = cx.update(|window, cx| window.focused(cx).unwrap());
+        let (first_id, last_id, steps) = match page {
+            "more" => ("more-spectrum", "more-settings", 4),
+            "settings" => ("more-back", "settings-about", 7),
+            "goal" => ("more-back", "goal-masculine", 2),
+            _ => unreachable!(),
+        };
+        for _ in 0..steps {
+            cx.simulate_keystrokes("down");
+        }
+        let last = cx.update(|window, cx| window.focused(cx).unwrap());
+        if reverse {
+            for _ in 0..steps {
+                cx.simulate_keystrokes("up");
+            }
+        }
+        let target = if reverse { last_id } else { first_id };
+        let before = cx.debug_bounds(target).unwrap();
+        assert!(
+            before.top() < px(0.) || before.bottom() > px(400.),
+            "fixture must start with an offscreen target: {page} {reverse} {before:?}"
+        );
+        let mounted = shell.read_with(cx, |shell, _| shell.more.clone().unwrap());
+        let navbar = cx.debug_bounds("nav_more").unwrap();
+        cx.simulate_click(navbar.center(), Default::default());
+        assert_eq!(
+            shell.read_with(cx, |shell, _| shell.more.clone().unwrap()),
+            mounted
+        );
+        assert_eq!(cx.debug_bounds(target).unwrap(), before);
+        if reverse {
+            cx.simulate_keystrokes("shift-tab shift-tab shift-tab");
+            assert!(cx.update(|window, cx| shell.read(cx).focus[0].is_focused(window)));
+            cx.simulate_keystrokes("shift-tab");
+        } else {
+            cx.simulate_keystrokes("tab");
+        }
+        let expected = if reverse { last } else { first };
+        assert!(cx.update(|window, _| expected.is_focused(window)));
+        let focused = cx.debug_bounds(target).unwrap();
+        let viewport = cx.debug_bounds("more-scroll").unwrap();
+        assert!(
+            focused.top() >= viewport.top().max(px(0.))
+                && focused.bottom() <= viewport.bottom().min(navbar.top()),
+            "incoming focus must be visible without a movement key: {page} {reverse} {focused:?} {viewport:?}"
+        );
+        assert_eq!(cx.debug_bounds("nav_more").unwrap(), navbar);
+        cx.simulate_keystrokes("enter");
+        if reverse && page == "goal" {
+            assert_eq!(
+                shell.read_with(cx, |shell, _| shell.pending),
+                Some(VoicePreference::Masculine)
+            );
+        } else if !reverse && page != "more" {
+            cx.simulate_keystrokes("enter");
+        } else {
+            cx.simulate_keystrokes("escape");
+        }
+        assert!(cx.update(|window, _| expected.is_focused(window)));
+        assert_eq!(
+            shell.read_with(cx, |shell, _| shell.selected),
+            Destination::More
+        );
+    }
+
+    #[gpui::test]
+    fn navbar_tab_entry_reveals_prescrolled_more_without_movement(cx: &mut TestAppContext) {
+        assert_navbar_entry_reveals("more", false, cx);
+    }
+
+    #[gpui::test]
+    fn navbar_tab_entry_reveals_prescrolled_settings_without_movement(cx: &mut TestAppContext) {
+        assert_navbar_entry_reveals("settings", false, cx);
+    }
+
+    #[gpui::test]
+    fn navbar_tab_entry_reveals_prescrolled_goal_without_movement(cx: &mut TestAppContext) {
+        assert_navbar_entry_reveals("goal", false, cx);
+    }
+
+    #[gpui::test]
+    fn navbar_tab_entry_reveals_prescrolled_more_on_reverse_boundary(cx: &mut TestAppContext) {
+        assert_navbar_entry_reveals("more", true, cx);
+    }
+
+    #[gpui::test]
+    fn navbar_tab_entry_reveals_prescrolled_settings_on_reverse_boundary(cx: &mut TestAppContext) {
+        assert_navbar_entry_reveals("settings", true, cx);
+    }
+
+    #[gpui::test]
+    fn navbar_tab_entry_reveals_prescrolled_goal_on_reverse_boundary(cx: &mut TestAppContext) {
+        assert_navbar_entry_reveals("goal", true, cx);
+    }
+
+    #[gpui::test]
+    fn keyboard_enters_newly_mounted_more_content_from_primary_navigation(cx: &mut TestAppContext) {
+        let (shell, cx) =
+            cx.add_window_view(|window, cx| Shell::new(Destination::Dashboard, window, cx));
+        cx.simulate_resize(size(px(1200.), px(1000.)));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("tab down down down enter");
+        assert_eq!(
+            shell.read_with(cx, |shell, _| shell.selected),
+            Destination::More
+        );
+        cx.simulate_keystrokes("tab down down down down enter");
+        assert!(cx.debug_bounds("settings-language").is_some());
+    }
+
+    #[gpui::test]
+    fn tab_disposal_resets_routes_but_keeps_pending_and_rejects_stale_completions(
+        cx: &mut TestAppContext,
+    ) {
+        let (shell, cx) =
+            cx.add_window_view(|window, cx| Shell::new(Destination::More, window, cx));
+        cx.simulate_resize(size(px(640.), px(1000.)));
+        cx.run_until_parked();
+        for id in ["more-settings", "settings-voice-goal", "goal-masculine"] {
+            let bounds = cx.debug_bounds(id).unwrap();
+            cx.simulate_click(bounds.center(), Default::default());
+        }
+        let old_more = shell.read_with(cx, |shell, _| shell.more.as_ref().unwrap().downgrade());
+        assert_eq!(
+            shell.read_with(cx, |shell, _| (shell.goal, shell.pending, shell.request)),
+            (
+                VoicePreference::Feminine,
+                Some(VoicePreference::Masculine),
+                1
+            )
+        );
+        let dashboard = cx.debug_bounds("nav_dashboard").unwrap();
+        cx.simulate_click(dashboard.center(), Default::default());
+        cx.cx.update(|_| {});
+        assert!(old_more.upgrade().is_none());
+        assert!(shell.read_with(cx, |shell, _| shell.more.is_none()));
+        let more = cx.debug_bounds("nav_more").unwrap();
+        cx.simulate_click(more.center(), Default::default());
+        assert!(shell.read_with(cx, |shell, _| shell.more.is_some()));
+        // the new more menu must be active instead of retaining the discarded goal child
+        let settings = cx.debug_bounds("more-settings").unwrap();
+        cx.simulate_click(settings.center(), Default::default());
+        let goal = cx.debug_bounds("settings-voice-goal").unwrap();
+        cx.simulate_click(goal.center(), Default::default());
+        cx.update(|_, cx| {
+            shell.update(cx, |shell, cx| {
+                assert!(!shell.goal_saved(0, Ok(VoicePreference::Masculine), cx));
+                assert_eq!(shell.goal, VoicePreference::Feminine);
+                assert!(shell.goal_saved(1, Ok(VoicePreference::Masculine), cx));
+                assert!(!shell.goal_saved(1, Err("late error".into()), cx));
+                assert_eq!(shell.goal, VoicePreference::Masculine);
+                assert!(shell.error.is_none());
+            })
+        });
+        cx.simulate_keystrokes("tab enter");
+        assert_eq!(
+            shell.read_with(cx, |shell, _| shell.pending),
+            Some(VoicePreference::Feminine)
+        );
+        cx.update(|_, cx| {
+            shell.update(cx, |shell, cx| {
+                assert!(!shell.goal_saved(1, Ok(VoicePreference::Masculine), cx));
+                assert_eq!(shell.pending, Some(VoicePreference::Feminine));
+            })
+        });
+    }
+
+    #[gpui::test]
+    fn more_settings_goal_pointer_and_nested_keyboard_back(cx: &mut TestAppContext) {
+        let (_shell, cx) =
+            cx.add_window_view(|window, cx| Shell::new(Destination::More, window, cx));
+        cx.simulate_resize(size(px(640.), px(1000.)));
+        cx.run_until_parked();
+        let settings = cx
+            .debug_bounds("more-settings")
+            .expect("source settings link");
+        cx.simulate_click(settings.center(), Default::default());
+        cx.run_until_parked();
+        let goal = cx
+            .debug_bounds("settings-voice-goal")
+            .expect("source voice goal row");
+        cx.simulate_click(goal.center(), Default::default());
+        cx.run_until_parked();
+        let feminine = cx.debug_bounds("goal-feminine").expect("feminine first");
+        let masculine = cx.debug_bounds("goal-masculine").expect("masculine second");
+        assert!(feminine.top() < masculine.top());
+        assert_eq!(feminine.size.height, px(176.));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("settings-language").is_some());
+        cx.simulate_keystrokes("alt-left");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("more-spectrum").is_some());
+    }
+
+    #[gpui::test]
+    fn narrow_keyboard_reveals_settings_and_resize_retains_focused_child(cx: &mut TestAppContext) {
+        let (_shell, cx) =
+            cx.add_window_view(|window, cx| Shell::new(Destination::More, window, cx));
+        cx.simulate_resize(size(px(320.), px(480.)));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("tab tab tab tab tab down down down down enter");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("settings-language").is_some());
+        cx.simulate_keystrokes("down down down down down down down");
+        cx.run_until_parked();
+        let about = cx.debug_bounds("settings-about").unwrap();
+        assert!(
+            about.bottom() <= px(400.),
+            "focused row must scroll clear of navigation: {about:?}"
+        );
+        cx.simulate_resize(size(px(900.), px(480.)));
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("escape enter");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("more-back").is_some());
+    }
 
     #[gpui::test]
     fn one_pointer_click_notifies_once_and_held_enter_does_not_activate(cx: &mut TestAppContext) {

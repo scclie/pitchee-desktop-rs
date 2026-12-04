@@ -1,0 +1,30 @@
+{
+  "revision": "28d5bc57c3461da79d778c4376b5eb223ba5faae",
+  "source_root": "https://github.com/Project-Pitchee/Pitchee-Android/blob/28d5bc57c3461da79d778c4376b5eb223ba5faae/",
+  "sources": [
+    ["app/src/main/java/io/rovly/pitchee/feature/more/MoreScreen.kt", "4af0d8603bc08ec6d74b166d7ac315bd532dc1811838e5897bcbeae52fd8fde3", "46–412"],
+    ["app/src/main/java/io/rovly/pitchee/feature/settings/SettingsScreen.kt", "39745279b68d60ce309108ab2968c78c6d39ee4c42991e5561b1ee3a29acd608", "96–105,228–349,672–954"],
+    ["app/src/main/java/io/rovly/pitchee/ui/common/ScreenTitle.kt", "5a87f36c4fe15921178868d1507a9fdbbf9121fde3a085cf6e555646d9039aa8", "49–132"],
+    ["app/src/main/java/io/rovly/pitchee/feature/settings/VoicePreference.kt", "2cd33010bc10ccec3b845d5116c9516140cc873e80898e88d846d226e574b5a3", "28–45"],
+    ["app/src/main/res/values-en/strings.xml", "2c67bfe8b99fc2f191561626b37b948fa6afe0e91c671724c8123cb589bba0cc", "5–44,241–266,501,534–540"],
+    ["app/src/main/java/io/rovly/pitchee/ui/PitcheeApp.kt", "6889213b74d6c2ee32adf1271da1084958b327cedc66479f4dcaa4907767a010", "374–397"],
+    ["docs/images/screens/settings.png", "35e3d29ef7188ce85db13e224f1246a90800160bb710a6fffb4302f949237b2c", "original settings screenshot inspected"]
+  ],
+  "more_enum": ["MENU", "SPECTRUM", "PIANO", "VOICE_HEALTH", "KNOWLEDGE_BASE", "SETTINGS"],
+  "settings_enum": ["MENU", "LANGUAGE", "THEME", "VOICE_GOAL", "PASSAGES", "ADVANCED", "UPDATES", "ABOUT"],
+  "more_menu": [["Spectrum", "ic_spectrum", "primary"], ["Voice Library", "ic_book", "secondary"], ["Piano Keys", "ic_piano", "Feminine"], ["Voice Health", "ic_voice_health", "InsightTeal"], ["Settings", "ic_settings", "primary"]],
+  "settings_menu": [["Language", "ic_language", "primary"], ["Theme", "ic_palette", "tertiary"], ["Voice Goal", "ic_voice_goal", "primary"], ["Reading passages", "ic_book", "secondary"], ["Advanced", "ic_tune", "tertiary"], ["Updates", "ic_system_update", "primary"], ["About", "ic_info", "secondary"]],
+  "goals": [
+    {"raw": "feminine", "title": "Feminine-Leaning Voice", "description": "Higher pitch with a brighter timbre", "frequency": "F0 > 165 Hz", "tint": "FFFFB6C1", "content": "FF3A1F2A", "curve": [[0.52,0.78],[0.63,0.80],[0.72,0.42],[0.83,0.46],[0.91,0.49],[0.94,0.22],[1.0,0.18]]},
+    {"raw": "masculine", "title": "Masculine-Leaning Voice", "description": "Lower pitch with a deeper timbre", "frequency": "F0 < 165 Hz", "tint": "FF6495ED", "content": "FF102443", "curve": [[0.52,0.24],[0.63,0.20],[0.72,0.60],[0.83,0.55],[0.92,0.51],[0.95,0.78],[1.0,0.82]]}
+  ],
+  "layout": {
+    "padding": [20,24], "radius": 28,
+    "title": {"style": "headlineMedium", "weight": "bold", "back_size": 48, "back_padding": 7, "gap": 12, "container": "primaryContainer", "content": "onPrimaryContainer"},
+    "more": {"title_gap":18,"feature_height":204,"feature_padding":22,"feature_gap":12,"feature_circle":42,"feature_icon":24,"feature_arrow_circle":38,"feature_arrow":20,"feature_arrow_alpha":0.10,"feature_style":"headlineMedium","feature_weight":"black","spectrum_alpha":0.16,"knowledge_alpha":0.18,"pair_gap":18,"pair_spacing":12,"compact_height":224,"compact_padding":18,"compact_circle":44,"compact_icon":25,"compact_alpha":0.16,"compact_style":"titleLarge","compact_weight":"bold","compact_chevron":21,"compact_chevron_gap":14,"link_height":72,"link_padding":18,"link_icon":25,"link_gap":14,"link_chevron":21,"bottom":24},
+    "settings": {"title_gap":20,"row_spacing":10,"padding":[18,16],"circle":44,"alpha":0.14,"icon":24,"gap":14,"style":"titleMedium","weight":"bold","chevron":21,"bottom":24},
+    "goal": {"title_gap":24,"spacing":12,"height":176,"padding":20,"selected_alpha":0.17,"unselected":"surfaceContainerLow","title":"titleLarge","description":"bodyMedium","frequency":"labelMedium","frequency_weight":"bold","frequency_gap":5,"check_circle":30,"check_icon":18,"curve_height":96,"stroke":3,"cap":"round","join":"round","selected_curve_alpha":0.72,"unselected_curve_alpha":0.28}
+  },
+  "lifetime": "MoreScreen is conditional in PitcheeApp without a saveable state holder so leaving the tab disposes its nested route and scroll state",
+  "curve_meaning": "decorative source paths with two cubic segments and no audio input"
+}

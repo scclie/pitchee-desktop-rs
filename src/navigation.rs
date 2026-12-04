@@ -17,6 +17,55 @@ pub enum Destination {
     More,
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum MorePage {
+    #[default]
+    Menu,
+    Spectrum,
+    Piano,
+    VoiceHealth,
+    KnowledgeBase,
+    Settings,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum SettingsPage {
+    #[default]
+    Menu,
+    Language,
+    Theme,
+    VoiceGoal,
+    Passages,
+    Advanced,
+    Updates,
+    About,
+}
+
+impl SettingsPage {
+    pub const CHILDREN: [Self; 7] = [
+        Self::Language,
+        Self::Theme,
+        Self::VoiceGoal,
+        Self::Passages,
+        Self::Advanced,
+        Self::Updates,
+        Self::About,
+    ];
+
+    pub const fn title(self) -> &'static str {
+        match self {
+            Self::Menu => "Settings",
+            Self::Language => "Language",
+            Self::Theme => "Theme",
+            Self::VoiceGoal => "Voice Goal",
+            Self::Passages => "Reading passages",
+            Self::Advanced => "Advanced",
+            Self::Updates => "Updates",
+            Self::About => "About",
+        }
+    }
+}
+
 impl Destination {
     pub const ALL: [Self; 4] = [Self::Dashboard, Self::Pitch, Self::Analysis, Self::More];
 

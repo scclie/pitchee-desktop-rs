@@ -1,6 +1,6 @@
 use super::{
     onboarding::{FinishSetup, Onboarding},
-    shell::Shell,
+    shell::{GoalUpdate, Shell},
 };
 use crate::{
     design::{
@@ -117,7 +117,67 @@ impl AppRoot {
         self.selected_goal = Some(preference);
         self.finish_subscription = None;
         self.saving = false;
-        self.page = Page::Shell(cx.new(|cx| Shell::new(Destination::default(), window, cx)));
+        let shell = cx.new(|cx| {
+            let mut shell = Shell::new(Destination::default(), window, cx);
+            shell.set_goal(preference, cx);
+            shell
+        });
+        self.finish_subscription = Some(cx.subscribe_in(
+            &shell,
+            window,
+            |root, shell, event: &GoalUpdate, window, cx| {
+                if matches!(&root.page, Page::Shell(current) if current == shell) {
+                    root.update_goal(event, window, cx);
+                }
+            },
+        ));
+        self.page = Page::Shell(shell);
+    }
+
+    fn update_goal(&mut self, event: &GoalUpdate, window: &mut Window, cx: &mut Context<Self>) {
+        if self.saving {
+            return;
+        }
+        let Page::Shell(shell) = &self.page else {
+            return;
+        };
+        let Some(store) = self.store.clone() else {
+            return;
+        };
+        let shell_id = shell.entity_id();
+        let request = event.request;
+        let preference = event.preference;
+        self.saving = true;
+        self.generation += 1;
+        let generation = self.generation;
+        let work = cx
+            .background_executor()
+            .spawn(async move { store.update_preference(preference) });
+        self.task = Some(cx.spawn_in(window, async move |root, cx| {
+            let result = work
+                .await
+                .map(|snapshot| snapshot.effective_preference())
+                .map_err(|error| error.to_string());
+            let _ = root.update_in(cx, |root, _, cx| {
+                if root.generation != generation {
+                    return;
+                }
+                let Page::Shell(shell) = &root.page else {
+                    return;
+                };
+                if shell.entity_id() != shell_id {
+                    return;
+                }
+                let goal = result.as_ref().ok().copied();
+                if shell.update(cx, |shell, cx| shell.goal_saved(request, result, cx)) {
+                    root.saving = false;
+                    if let Some(goal) = goal {
+                        root.selected_goal = Some(goal);
+                    }
+                    cx.notify();
+                }
+            });
+        }));
     }
 
     fn save(&mut self, preference: VoicePreference, window: &mut Window, cx: &mut Context<Self>) {
@@ -218,6 +278,183 @@ impl Render for AppRoot {
 mod tests {
     use super::*;
     use gpui::{TestAppContext, size};
+
+    fn keys_without_parking(window: &mut Window, cx: &mut gpui::App, keys: &str) {
+        for key in keys.split_whitespace() {
+            window.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx);
+        }
+    }
+
+    #[gpui::test]
+    fn goal_save_nav_away_completes_without_stealing_focus_or_reopening_routes(
+        cx: &mut TestAppContext,
+    ) {
+        let directory = tempfile::tempdir().unwrap();
+        let store = ConfigStore::new(
+            directory
+                .path()
+                .join("pitchee-desktop/voice_preferences.json"),
+        );
+        store.complete(VoicePreference::Feminine).unwrap();
+        let (root, cx) =
+            cx.add_window_view(|window, cx| AppRoot::with_store(store.clone(), window, cx));
+        cx.simulate_resize(size(px(640.), px(1000.)));
+        cx.run_until_parked();
+        for id in ["nav_more", "more-settings", "settings-voice-goal"] {
+            let bounds = cx.debug_bounds(id).unwrap();
+            cx.simulate_click(bounds.center(), Default::default());
+        }
+        cx.update(|window, cx| keys_without_parking(window, cx, "down down enter enter"));
+        assert!(root.read_with(cx, |root, _| root.saving));
+        assert_eq!(
+            root.read_with(cx, |root, _| root.selected_goal()),
+            Some(VoicePreference::Feminine)
+        );
+        assert_eq!(
+            store.load().unwrap().effective_preference(),
+            VoicePreference::Feminine
+        );
+        cx.update(|window, cx| {
+            keys_without_parking(window, cx, "shift-tab shift-tab shift-tab up up up enter")
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            root.read_with(cx, |root, _| root.selected_goal()),
+            Some(VoicePreference::Masculine)
+        );
+        assert_eq!(
+            store.load().unwrap().effective_preference(),
+            VoicePreference::Masculine
+        );
+        // tab from dashboard focus reaches pitch only if completion did not move focus into more
+        cx.simulate_keystrokes("down enter");
+        cx.simulate_keystrokes("down down enter tab down down down down enter");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("settings-language").is_some());
+        let goal = cx.debug_bounds("settings-voice-goal").unwrap();
+        cx.simulate_click(goal.center(), Default::default());
+        cx.run_until_parked();
+        cx.update(|window, cx| keys_without_parking(window, cx, "down enter"));
+        assert!(root.read_with(cx, |root, _| root.saving));
+        let weak = root.downgrade();
+        let weak_shell = root.read_with(cx, |root, _| match &root.page {
+            Page::Shell(shell) => shell.downgrade(),
+            _ => panic!("shell retained"),
+        });
+        cx.update(|window, _| window.remove_window());
+        drop(root);
+        cx.run_until_parked();
+        assert!(weak.upgrade().is_none());
+        cx.cx.update(|_| {});
+        assert!(weak_shell.upgrade().is_none());
+    }
+
+    #[gpui::test]
+    fn stale_goal_save_cannot_update_a_replaced_shell(cx: &mut TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        let store = ConfigStore::new(
+            directory
+                .path()
+                .join("pitchee-desktop/voice_preferences.json"),
+        );
+        store.complete(VoicePreference::Feminine).unwrap();
+        let (root, cx) =
+            cx.add_window_view(|window, cx| AppRoot::with_store(store.clone(), window, cx));
+        cx.simulate_resize(size(px(640.), px(1000.)));
+        cx.run_until_parked();
+        for id in ["nav_more", "more-settings", "settings-voice-goal"] {
+            let bounds = cx.debug_bounds(id).unwrap();
+            cx.simulate_click(bounds.center(), Default::default());
+        }
+        let old_shell = root.read_with(cx, |root, _| match &root.page {
+            Page::Shell(shell) => shell.downgrade(),
+            _ => panic!("completed store opens shell"),
+        });
+        cx.update(|window, cx| keys_without_parking(window, cx, "down down enter"));
+        cx.update(|window, cx| {
+            root.update(cx, |root, cx| {
+                assert!(root.saving);
+                root.task.take().unwrap().detach();
+                root.generation += 1;
+                root.show_shell(VoicePreference::Feminine, window, cx);
+            })
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            store.load().unwrap().effective_preference(),
+            VoicePreference::Masculine
+        );
+        assert_eq!(
+            root.read_with(cx, |root, _| root.selected_goal()),
+            Some(VoicePreference::Feminine)
+        );
+        assert!(!root.read_with(cx, |root, _| root.saving));
+        cx.cx.update(|_| {});
+        assert!(old_shell.upgrade().is_none());
+    }
+
+    #[gpui::test]
+    fn settings_goal_updates_root_after_disk_success_and_retries_failure(cx: &mut TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        let store = ConfigStore::new(
+            directory
+                .path()
+                .join("pitchee-desktop/voice_preferences.json"),
+        );
+        store.complete(VoicePreference::Feminine).unwrap();
+        let (root, cx) =
+            cx.add_window_view(|window, cx| AppRoot::with_store(store.clone(), window, cx));
+        cx.simulate_resize(size(px(640.), px(1000.)));
+        cx.run_until_parked();
+        for id in ["nav_more", "more-settings", "settings-voice-goal"] {
+            let bounds = cx.debug_bounds(id).unwrap();
+            cx.simulate_click(bounds.center(), Default::default());
+            cx.run_until_parked();
+        }
+        std::fs::write(store.path(), b"broken").unwrap();
+        let masculine = cx.debug_bounds("goal-masculine").unwrap();
+        cx.simulate_click(masculine.center(), Default::default());
+        cx.run_until_parked();
+        assert_eq!(
+            root.read_with(cx, |root, _| root.selected_goal()),
+            Some(VoicePreference::Feminine)
+        );
+        assert!(cx.debug_bounds("goal-error").is_some());
+        assert_eq!(std::fs::read(store.path()).unwrap(), b"broken");
+        std::fs::write(
+            store.path(),
+            br#"{"voice_preference":"feminine","onboarding_completed_version":9,"extra":true}"#,
+        )
+        .unwrap();
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(
+            root.read_with(cx, |root, _| root.selected_goal()),
+            Some(VoicePreference::Masculine)
+        );
+        assert_eq!(store.load().unwrap().onboarding_completed_version, 9);
+        let value: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(store.path()).unwrap()).unwrap();
+        assert_eq!(value["extra"], true);
+        let feminine = cx.debug_bounds("goal-feminine").unwrap();
+        cx.simulate_click(feminine.center(), Default::default());
+        cx.run_until_parked();
+        assert_eq!(
+            root.read_with(cx, |root, _| root.selected_goal()),
+            Some(VoicePreference::Feminine)
+        );
+        assert_eq!(
+            store.load().unwrap().effective_preference(),
+            VoicePreference::Feminine
+        );
+        let (restarted, cx) =
+            cx.add_window_view(|window, cx| AppRoot::with_store(store.clone(), window, cx));
+        cx.run_until_parked();
+        assert_eq!(
+            restarted.read_with(cx, |root, _| root.selected_goal()),
+            Some(VoicePreference::Feminine)
+        );
+    }
 
     #[gpui::test]
     fn startup_finish_restart_retains_choice_and_focus(cx: &mut TestAppContext) {
