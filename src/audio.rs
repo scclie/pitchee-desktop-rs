@@ -1,4 +1,4 @@
-use crate::recording::Recording;
+use crate::{recording::Recording, speech::VadWindowPlanner};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use std::{
     error::Error,
@@ -6,6 +6,7 @@ use std::{
     sync::{
         Arc, Mutex,
         atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering},
+        mpsc::{self, Receiver, SyncSender},
     },
     time::{Duration, Instant},
 };
@@ -53,10 +54,24 @@ impl Error for AudioError {}
 pub struct Capture {
     stream: Option<cpal::Stream>,
     shared: Arc<Shared>,
+    windows: Option<Receiver<CaptureWindow>>,
+}
+
+pub struct CaptureWindow {
+    pub start_frame: u64,
+    pub recording: Recording,
 }
 
 impl Capture {
     pub fn start() -> Result<Self, AudioError> {
+        Self::open(false)
+    }
+
+    pub fn start_assessment() -> Result<Self, AudioError> {
+        Self::open(true)
+    }
+
+    fn open(assessment: bool) -> Result<Self, AudioError> {
         let device = cpal::default_host()
             .default_input_device()
             .ok_or(AudioError::NoInput)?;
@@ -71,7 +86,13 @@ impl Capture {
             return Err(AudioError::UnsupportedFormat);
         }
         let config: cpal::StreamConfig = supported.into();
-        let shared = Arc::new(Shared::new(config.sample_rate.0, config.channels)?);
+        let (shared, windows) = if assessment {
+            let (shared, windows) = Shared::assessment(config.sample_rate.0, config.channels)?;
+            (shared, Some(windows))
+        } else {
+            (Shared::new(config.sample_rate.0, config.channels)?, None)
+        };
+        let shared = Arc::new(shared);
         let stream = match format {
             cpal::SampleFormat::F32 => input_stream::<f32>(&device, &config, &shared),
             cpal::SampleFormat::I16 => input_stream::<i16>(&device, &config, &shared),
@@ -86,6 +107,7 @@ impl Capture {
         Ok(Self {
             stream: Some(stream),
             shared,
+            windows,
         })
     }
 
@@ -98,6 +120,21 @@ impl Capture {
     pub fn stop(mut self) -> Result<Recording, AudioError> {
         drop(self.stream.take());
         self.shared.finish()
+    }
+
+    pub fn try_window(&self) -> Option<CaptureWindow> {
+        self.windows.as_ref()?.try_recv().ok()
+    }
+
+    /// dropping the stream fences publication before the caller drains the final windows
+    pub fn stop_assessment(mut self) -> Result<(Recording, Vec<CaptureWindow>), AudioError> {
+        drop(self.stream.take());
+        let recording = self.shared.finish()?;
+        let windows = self
+            .windows
+            .take()
+            .map_or_else(Vec::new, |rx| rx.try_iter().collect());
+        Ok((recording, windows))
     }
 }
 
@@ -133,6 +170,13 @@ enum Failure {
 struct Buffer {
     samples: Vec<f32>,
     closed: bool,
+    publication: Option<Publication>,
+}
+
+struct Publication {
+    planner: VadWindowPlanner,
+    spare: Vec<Vec<f32>>,
+    outgoing: SyncSender<CaptureWindow>,
 }
 
 struct Shared {
@@ -149,6 +193,10 @@ struct Shared {
 
 impl Shared {
     fn new(rate: u32, channels: u16) -> Result<Self, AudioError> {
+        Self::with_limit(rate, channels, 120)
+    }
+
+    fn with_limit(rate: u32, channels: u16, seconds: usize) -> Result<Self, AudioError> {
         let align = channels
             .checked_mul(4)
             .filter(|&n| n != 0)
@@ -156,7 +204,7 @@ impl Shared {
         if rate == 0 || rate.checked_mul(u32::from(align)).is_none() {
             return Err(AudioError::InvalidConfig);
         }
-        let limit = sample_limit(rate as usize, usize::from(channels), 120)?;
+        let limit = sample_limit(rate as usize, usize::from(channels), seconds)?;
         let mut samples = Vec::new();
         samples
             .try_reserve_exact(limit)
@@ -165,6 +213,7 @@ impl Shared {
             buffer: Mutex::new(Buffer {
                 samples,
                 closed: false,
+                publication: None,
             }),
             rate,
             channels,
@@ -175,6 +224,39 @@ impl Shared {
             activated_ms: AtomicU64::new(u64::MAX),
             last_samples_ms: AtomicU64::new(0),
         })
+    }
+
+    fn assessment(rate: u32, channels: u16) -> Result<(Self, Receiver<CaptureWindow>), AudioError> {
+        let mut state = Self::with_limit(rate, channels, 60)?;
+        let planner =
+            VadWindowPlanner::new(u64::from(rate)).map_err(|_| AudioError::InvalidConfig)?;
+        let step = (u64::from(rate) * 300 / 1000) as usize;
+        let count = (state.limit / usize::from(channels)) / step + 1;
+        let capacity = (u64::from(rate) * 900 / 1000) as usize * usize::from(channels);
+        let (outgoing, windows) = mpsc::sync_channel(count);
+        // each possible hop owns a preallocated suffix, the callback never allocates or waits
+        // retaining all windows avoids losing speech when inference is slower than capture
+        let mut spare = Vec::new();
+        spare
+            .try_reserve_exact(count)
+            .map_err(|_| AudioError::Allocation)?;
+        for _ in 0..count {
+            let mut samples = Vec::new();
+            samples
+                .try_reserve_exact(capacity)
+                .map_err(|_| AudioError::Allocation)?;
+            spare.push(samples);
+        }
+        state
+            .buffer
+            .get_mut()
+            .map_err(|_| AudioError::CallbackBusy)?
+            .publication = Some(Publication {
+            planner,
+            spare,
+            outgoing,
+        });
+        Ok((state, windows))
     }
 
     fn push<T: Normalize>(&self, samples: &[T]) {
@@ -192,6 +274,7 @@ impl Shared {
         if buffer.closed {
             return;
         }
+        let previous_frames = buffer.samples.len() / usize::from(self.channels);
         let remaining = self.limit - buffer.samples.len();
         for sample in samples.iter().take(remaining) {
             let value = sample.normalize();
@@ -206,6 +289,40 @@ impl Shared {
                 .store(self.elapsed_ms(), Ordering::Release);
         }
         self.captured.store(buffer.samples.len(), Ordering::Release);
+        let Buffer {
+            samples,
+            publication,
+            ..
+        } = &mut *buffer;
+        if let Some(publication) = publication {
+            let frames = samples.len() / usize::from(self.channels);
+            if let Ok(Some(bounds)) = publication
+                .planner
+                .ingest_frames((frames - previous_frames) as u64)
+            {
+                let Some(mut window) = publication.spare.pop() else {
+                    self.fail(Failure::CallbackBusy);
+                    return;
+                };
+                let start = bounds.start_frame as usize * usize::from(self.channels);
+                let end = bounds.end_frame as usize * usize::from(self.channels);
+                window.extend_from_slice(&samples[start..end]);
+                if publication
+                    .outgoing
+                    .try_send(CaptureWindow {
+                        start_frame: bounds.start_frame,
+                        recording: Recording {
+                            samples: window,
+                            sample_rate: self.rate,
+                            channels: self.channels,
+                        },
+                    })
+                    .is_err()
+                {
+                    self.fail(Failure::CallbackBusy);
+                }
+            }
+        }
     }
 
     fn finish(&self) -> Result<Recording, AudioError> {
@@ -329,6 +446,36 @@ impl Normalize for u16 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn assessment_windows_are_owned_ordered_and_bounded_without_polling_the_buffer() {
+        let (state, windows) = Shared::assessment(100, 2).unwrap();
+        state.push(&[0.25_f32; 60]);
+        let first = windows.try_recv().unwrap();
+        assert_eq!(first.start_frame, 0);
+        assert_eq!(first.recording.samples, [0.25; 60]);
+        state.push(&[-0.5_f32; 180]);
+        let next = windows.try_recv().unwrap();
+        assert_eq!(next.start_frame, 30);
+        assert_eq!(next.recording.samples, [-0.5; 180]);
+        assert_eq!(first.recording.samples, [0.25; 60]);
+        state.push(&[0.0_f32; 12_000]);
+        assert!(state.status().unwrap().reached_limit);
+        let recording = state.finish().unwrap();
+        assert_eq!(recording.samples.len(), 12_000);
+        assert_eq!(recording.sample_rate, 100);
+    }
+
+    #[test]
+    fn assessment_publication_never_blocks_when_consumer_is_slow() {
+        let (state, windows) = Shared::assessment(100, 1).unwrap();
+        for _ in 0..200 {
+            state.push(&[0.25_f32; 30]);
+        }
+        assert!(state.status().unwrap().reached_limit);
+        assert_eq!(windows.try_iter().count(), 200);
+        assert_eq!(state.finish().unwrap().samples.len(), 6_000);
+    }
 
     #[test]
     fn slow_setup_does_not_consume_initial_no_sample_grace() {

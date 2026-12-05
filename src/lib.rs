@@ -8,6 +8,7 @@ pub mod passages;
 pub mod preferences;
 pub mod recording;
 pub mod result;
+pub mod session;
 pub mod speech;
 pub mod state;
 pub mod ui;

@@ -16,6 +16,7 @@ use gpui::{
 };
 
 pub struct Shell {
+    analysis: Entity<super::analysis::Analysis>,
     selected: Destination,
     root_focus: FocusHandle,
     focus: [FocusHandle; 4],
@@ -63,6 +64,7 @@ impl Shell {
         let root_focus = cx.focus_handle().tab_index(-1).tab_stop(false);
         root_focus.focus(window);
         let mut shell = Self {
+            analysis: cx.new(super::analysis::Analysis::new),
             selected,
             root_focus,
             focus: std::array::from_fn(|index| {
@@ -389,6 +391,9 @@ impl Shell {
 
     fn select(&mut self, destination: Destination, cx: &mut Context<Self>) {
         if self.selected != destination {
+            if self.selected == Destination::Analysis {
+                self.analysis.update(cx, |view, cx| view.cancel(cx));
+            }
             self.more = None;
             self.more_subscription = None;
             self.palette_subscription = None;
@@ -531,7 +536,18 @@ impl Render for Shell {
                 )),
             );
         }
-        let body_content = if let Some(more) = &self.more {
+        let body_content = if self.selected == Destination::Analysis {
+            self.analysis.update(cx, |view, _| {
+                view.palette = self.palette;
+                view.goal = self.goal;
+                view.advanced = self.advanced;
+                view.passages = self.passages.clone();
+            });
+            div()
+                .size_full()
+                .child(self.analysis.clone())
+                .into_any_element()
+        } else if let Some(more) = &self.more {
             div().size_full().child(more.clone()).into_any_element()
         } else {
             div()

@@ -1,0 +1,436 @@
+use crate::{
+    assets::Icon,
+    core::{ProgressStage, ScoreProfile},
+    design::{
+        palette::Palette,
+        theme::{ThemeRole, ThemeScheme},
+    },
+    navigation::appearance_mode,
+    passages::PassageSettings,
+    preferences::VoicePreference,
+    session::{Session, SessionState},
+};
+use gpui::{
+    Context, FocusHandle, FontWeight, KeyDownEvent, PathBuilder, Render, Task, Window, canvas, div,
+    point, prelude::*, px, rgba, svg,
+};
+use std::{path::PathBuf, time::Duration};
+
+pub(super) struct Analysis {
+    session: Option<Session>,
+    state: Option<SessionState>,
+    poll: Option<Task<()>>,
+    focus: FocusHandle,
+    pub palette: Palette,
+    pub goal: VoicePreference,
+    pub advanced: crate::advanced::AdvancedSettings,
+    pub passages: PassageSettings,
+}
+
+impl Analysis {
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        Self {
+            session: None,
+            state: None,
+            poll: None,
+            focus: cx.focus_handle().tab_index(0),
+            palette: Palette::default(),
+            goal: VoicePreference::Feminine,
+            advanced: Default::default(),
+            passages: Default::default(),
+        }
+    }
+
+    pub fn cancel(&mut self, cx: &mut Context<Self>) {
+        if let Some(session) = &self.session {
+            session.cancel();
+        }
+        cx.notify();
+    }
+
+    fn action(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(session) = &self.session
+            && !session.state().is_finished()
+        {
+            if matches!(self.state, Some(SessionState::Recording { .. })) {
+                session.stop();
+            }
+            return;
+        }
+        let options = match self.advanced.core.analyzer_options() {
+            Ok(options) => options,
+            Err(error) => {
+                self.state = Some(SessionState::Error(error.to_string()));
+                cx.notify();
+                return;
+            }
+        };
+        let Some(models) = std::env::var_os("PITCHEE_MODELS_DIR").filter(|p| !p.is_empty()) else {
+            self.state = Some(SessionState::Error("PITCHEE_MODELS_DIR is not set".into()));
+            cx.notify();
+            return;
+        };
+        match Session::start(
+            PathBuf::from(models),
+            options,
+            ScoreProfile::from(self.goal),
+        ) {
+            Ok(session) => {
+                self.session = Some(session);
+                self.state = Some(SessionState::Starting);
+                self.poll = Some(cx.spawn_in(window, async move |view, cx| {
+                    loop {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(50))
+                            .await;
+                        let done = view
+                            .update_in(cx, |view, _, cx| {
+                                let Some(session) = &view.session else {
+                                    return true;
+                                };
+                                let state = session.state();
+                                let done = state.is_finished();
+                                view.state = Some(state);
+                                cx.notify();
+                                done
+                            })
+                            .unwrap_or(true);
+                        if done {
+                            break;
+                        }
+                    }
+                }));
+            }
+            Err(error) => self.state = Some(SessionState::Error(error.to_string())),
+        }
+        cx.notify();
+    }
+}
+
+fn progress_label(stage: ProgressStage) -> &'static str {
+    use ProgressStage::*;
+    match stage {
+        LoadingAudio => "Reading audio",
+        ResamplingAudio => "Normalizing sample rate",
+        AnalyzingF0 => "Analyzing pitch",
+        DetectingSpeech => "Detecting speech",
+        PreparingVfpWindows => "Preparing timbre windows",
+        ExtractingVfpEmbeddings => "Extracting timbre features",
+        ClassifyingVfpWindows => "Scoring timbre",
+        PreparingNaturalnessWindows => "Preparing naturalness windows",
+        ExtractingNaturalnessEmbeddings => "Extracting naturalness features",
+        ScoringNaturalnessWindows => "Scoring naturalness",
+        CalculatingScores => "Calculating overall score",
+        SerializingResult => "Preparing report",
+        Completed => "Analysis complete",
+        PreparingVoiceHealth
+        | ExtractingVoiceHealthEmbeddings
+        | ScoringVoiceHealth
+        | Unknown(_) => "Analyzing voice",
+    }
+}
+
+impl Render for Analysis {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let scheme = ThemeScheme::new(self.palette, appearance_mode(window.appearance()));
+        let color = |role| rgba(scheme.color(role).to_rgba());
+        let mut content = div()
+            .id("analysis-screen")
+            .size_full()
+            .overflow_y_scroll()
+            .px(px(20.))
+            .py(px(24.))
+            .flex()
+            .flex_col()
+            .gap(px(18.))
+            .child(
+                div()
+                    .text_size(px(28.))
+                    .line_height(px(36.))
+                    .font_weight(FontWeight::BOLD)
+                    .child("Analyze your voice"),
+            );
+        if let Some(SessionState::Complete(result)) = &self.state {
+            content = content.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(12.))
+                    .child(score_chart(result, window))
+                    .child(
+                        div()
+                            .w_full()
+                            .rounded(px(24.))
+                            .bg(color(ThemeRole::SurfaceContainer))
+                            .p(px(20.))
+                            .flex()
+                            .flex_col()
+                            .gap(px(12.))
+                            .child(format!("Timbre score S     {:.1}", result.vfp))
+                            .child(format!("Naturalness N     {:.1}", result.naturalness))
+                            .child(format!(
+                                "Mean pitch F0     {}",
+                                result
+                                    .mean_hz
+                                    .map_or_else(|| "—".into(), |hz| format!("{hz:.1} Hz"))
+                            )),
+                    ),
+            );
+        }
+        let active = matches!(self.state, Some(SessionState::Recording { .. }));
+        let busy = self.state.as_ref().is_some_and(|s| !s.is_finished());
+        let disabled = busy && !active;
+        let fraction = match self.state {
+            Some(SessionState::Recording { speech, .. }) => (speech / 5.).clamp(0., 1.),
+            Some(SessionState::Analyzing(Some(event))) => event.fraction,
+            _ => 0.,
+        };
+        let (title, subtitle) = match &self.state {
+            Some(SessionState::Starting) => ("Loading models".into(), String::new()),
+            Some(SessionState::Finalizing) => ("Detecting speech".into(), String::new()),
+            Some(SessionState::Analyzing(progress)) => (
+                progress
+                    .map_or("Analyzing voice", |p| progress_label(p.stage))
+                    .into(),
+                progress
+                    .filter(|p| p.total > 0)
+                    .map_or_else(String::new, |p| format!("{} / {}", p.completed, p.total)),
+            ),
+            Some(SessionState::Recording { elapsed, speech }) => (
+                format!("{:02}:{:02}", *elapsed as u64 / 60, *elapsed as u64 % 60),
+                format!("{speech:.1} / 5.0 s"),
+            ),
+            Some(SessionState::Complete(_)) => ("Record again".into(), String::new()),
+            _ => ("Tap to start recording".into(), "At least 5 seconds".into()),
+        };
+        let mut button = div()
+            .id("record-action")
+            .track_focus(&self.focus)
+            .tab_index(0)
+            .size(px(118.))
+            .rounded_full()
+            .bg(color(if disabled {
+                ThemeRole::PrimaryContainer
+            } else {
+                ThemeRole::Primary
+            }))
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_click(cx.listener(|view, _, window, cx| {
+                view.focus.focus(window);
+                view.action(window, cx);
+            }))
+            .on_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
+                if matches!(event.keystroke.key.as_str(), "enter" | "space") && !event.is_held {
+                    view.action(window, cx);
+                    cx.stop_propagation();
+                } else if event.keystroke.key == "tab" {
+                    if event.keystroke.modifiers.shift {
+                        window.focus_prev();
+                    } else {
+                        window.focus_next();
+                    }
+                    cx.stop_propagation();
+                }
+            }));
+        if !disabled {
+            button = button.cursor_pointer();
+        }
+        if self.focus.is_focused(window) {
+            button = button.border_2().border_color(color(ThemeRole::OnSurface));
+        }
+        button = if active {
+            button.child(
+                div()
+                    .size(px(32.))
+                    .rounded(px(5.))
+                    .bg(color(ThemeRole::OnPrimary)),
+            )
+        } else {
+            button.child(svg().path(Icon::Mic.path()).size(px(44.)).text_color(color(
+                if disabled {
+                    ThemeRole::OnPrimaryContainer
+                } else {
+                    ThemeRole::OnPrimary
+                },
+            )))
+        };
+        content = content.child(
+            div()
+                .flex_1()
+                .min_h(px(260.))
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(16.))
+                .child(
+                    div()
+                        .relative()
+                        .size(px(172.))
+                        .rounded_full()
+                        .border_4()
+                        .border_color(super::source_card::with_alpha(
+                            color(ThemeRole::Primary),
+                            0.16,
+                        ))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(progress_arc(fraction, color(ThemeRole::Primary)))
+                        .child(button),
+                )
+                .child(
+                    div()
+                        .text_size(px(if active { 36. } else { 22. }))
+                        .font_weight(FontWeight::BOLD)
+                        .child(title),
+                )
+                .child(
+                    div()
+                        .text_color(color(ThemeRole::OnSurfaceVariant))
+                        .child(subtitle),
+                )
+                .when(active, |view| view.child("Stop and analyze")),
+        );
+        if let Some(SessionState::Error(error)) = &self.state {
+            content = content.child(
+                div()
+                    .text_color(color(ThemeRole::Error))
+                    .child(error.clone()),
+            );
+        }
+        let passage = self.passages.active(None);
+        content.child(
+            div()
+                .flex_none()
+                .text_color(color(ThemeRole::OnSurfaceVariant))
+                .text_size(px(14.))
+                .line_height(px(20.))
+                .child(
+                    div()
+                        .font_weight(FontWeight::BOLD)
+                        .child(passage.title.to_owned()),
+                )
+                .child(passage.text.to_owned()),
+        )
+    }
+}
+
+fn progress_arc(fraction: f64, color: gpui::Rgba) -> impl IntoElement {
+    canvas(
+        move |bounds, _, _| bounds,
+        move |_, bounds, window, _| {
+            if fraction <= 0. {
+                return;
+            }
+            let mut path = PathBuilder::stroke(px(5.));
+            let radius = f32::from(bounds.size.width) / 2. - 2.5;
+            let center = bounds.center();
+            let steps = (fraction * 180.).ceil() as usize;
+            for index in 0..=steps {
+                let angle = -std::f32::consts::FRAC_PI_2
+                    + std::f32::consts::TAU * fraction as f32 * index as f32 / steps as f32;
+                let position = point(
+                    center.x + px(radius * angle.cos()),
+                    center.y + px(radius * angle.sin()),
+                );
+                if index == 0 {
+                    path.move_to(position);
+                } else {
+                    path.line_to(position);
+                }
+            }
+            if let Ok(path) = path.build() {
+                window.paint_path(path, color);
+            }
+        },
+    )
+    .absolute()
+    .inset_0()
+}
+
+fn score_chart(result: &crate::result::AnalysisResult, window: &Window) -> gpui::Div {
+    use crate::design::colors::{FEMININE, FEMININE_CONTENT, MASCULINE, MASCULINE_CONTENT};
+    let target = result.composite.clamp(0., 100.) as f32;
+    let feminine = if result.score_profile == "masculinization" {
+        100. - target
+    } else {
+        target
+    };
+    let scores = [100. - feminine, feminine];
+    let sizes = scores.map(|s| 76. + s * 1.76);
+    let travels = scores.map(|s| 22. + (1. - s / 100.) * 42.);
+    let centers = [
+        (-travels[0], travels[0] * 0.82),
+        (travels[1], -travels[1] * 0.82),
+    ];
+    let min_x = (centers[0].0 - sizes[0] / 2.).min(centers[1].0 - sizes[1] / 2.);
+    let max_x = (centers[0].0 + sizes[0] / 2.).max(centers[1].0 + sizes[1] / 2.);
+    let min_y = (centers[0].1 - sizes[0] / 2.).min(centers[1].1 - sizes[1] / 2.);
+    let max_y = (centers[0].1 + sizes[0] / 2.).max(centers[1].1 + sizes[1] / 2.);
+    let width =
+        crate::navigation::ShellLayout::new(window.viewport_size().width.into()).body_width - 40.;
+    let scale = ((width - 40.).max(0.) / (max_x - min_x))
+        .max(1.)
+        .min((288. / (max_y - min_y)).max(1.));
+    let mut chart = div().relative().w_full().h(px(304.)).flex_none();
+    for (index, (fill, text)) in [(MASCULINE, MASCULINE_CONTENT), (FEMININE, FEMININE_CONTENT)]
+        .into_iter()
+        .enumerate()
+    {
+        let size = sizes[index] * scale;
+        chart = chart.child(
+            div()
+                .absolute()
+                .left(px(width / 2.
+                    + (centers[index].0 - (min_x + max_x) / 2.) * scale
+                    - size / 2.))
+                .top(px(
+                    152. + (centers[index].1 - (min_y + max_y) / 2.) * scale - size / 2.
+                ))
+                .size(px(size))
+                .rounded_full()
+                .bg(rgba(fill.to_rgba()))
+                .text_color(rgba(text.to_rgba()))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(
+                    (34. + 18. * (scores[index] / 100.).sqrt()).min((size - 28.) / 3.2)
+                ))
+                .font_weight(FontWeight::BLACK)
+                .child(format!("{:.1}%", scores[index])),
+        );
+    }
+    chart
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[gpui::test]
+    fn mounting_analysis_and_rendering_results_never_opens_capture(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Analysis::new(cx));
+        view.update(cx, |view, cx| {
+            assert!(view.session.is_none());
+            assert!(view.poll.is_none());
+            view.state = Some(SessionState::Complete(
+                crate::result::AnalysisResult::parse(include_str!(
+                    "../../tests/fixtures/native-masculinization.json"
+                ))
+                .unwrap(),
+            ));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        view.update(cx, |view, cx| {
+            assert!(view.session.is_none());
+            view.cancel(cx);
+            assert!(matches!(view.state, Some(SessionState::Complete(_))));
+        });
+    }
+}

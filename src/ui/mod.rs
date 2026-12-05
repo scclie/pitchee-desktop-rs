@@ -1,5 +1,6 @@
 mod about;
 mod advanced;
+mod analysis;
 pub mod app;
 pub mod more;
 pub mod onboarding;
