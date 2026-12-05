@@ -1,4 +1,6 @@
-use pitchee_desktop_rs::core::{Analyzer, AnalyzerOptions, CoreError, ScoreProfile};
+use pitchee_desktop_rs::core::{
+    Analyzer, AnalyzerOptions, CoreError, Pcm, ProgressStage, ScoreProfile,
+};
 use std::path::{Path, PathBuf};
 
 fn models() -> PathBuf {
@@ -30,6 +32,53 @@ fn valid_library_and_all_models_load() {
     Analyzer::new(&models()).expect("real Core and all six ONNX models must initialize");
     Analyzer::new_with_options(&models(), AnalyzerOptions::android_defaults())
         .expect("opt-in Android options initialize the same pinned models");
+}
+
+#[test]
+fn generated_pcm_silence_has_empty_vad_and_both_profile_rejections_with_progress() {
+    let samples = vec![0.0; 48000 * 3];
+    let pcm = Pcm::new(&samples, 48000, 3).unwrap();
+    let caller = std::thread::current().id();
+    for options in [
+        AnalyzerOptions::legacy(),
+        AnalyzerOptions::android_defaults(),
+    ] {
+        let mut analyzer = Analyzer::new_with_options(&models(), options).unwrap();
+        assert!(analyzer.detect_vad(pcm).unwrap().is_empty());
+        for profile in [ScoreProfile::Feminization, ScoreProfile::Masculinization] {
+            let mut events = Vec::new();
+            let result = analyzer.analyze_pcm(
+                pcm,
+                profile,
+                Some(&mut |event| {
+                    assert_eq!(std::thread::current().id(), caller);
+                    events.push(event);
+                }),
+            );
+            eprintln!(
+                "generated PCM silence {options:?} {profile:?}: {result:?}, {} events",
+                events.len()
+            );
+            assert!(matches!(result, Err(CoreError::Status { code: 5, .. })));
+            assert_eq!(events.first().unwrap().stage, ProgressStage::LoadingAudio);
+            assert!(
+                events
+                    .iter()
+                    .any(|e| e.stage == ProgressStage::ResamplingAudio)
+            );
+            assert!(
+                events
+                    .iter()
+                    .any(|e| e.stage == ProgressStage::DetectingSpeech)
+            );
+            assert!(
+                events
+                    .iter()
+                    .all(|e| e.fraction.is_finite() && (0.0..=1.0).contains(&e.fraction))
+            );
+            assert!(analyzer.detect_vad(pcm).unwrap().is_empty());
+        }
+    }
 }
 
 #[test]
@@ -112,6 +161,21 @@ fn silent_float32_wav_is_no_speech_not_a_successful_score() {
     let mut analyzer = Analyzer::new_with_options(&models(), options).expect("Core initialization");
     let results = [ScoreProfile::Feminization, ScoreProfile::Masculinization]
         .map(|profile| (profile, analyzer.analyze_wav_with_profile(&path, profile)));
+    for profile in [ScoreProfile::Feminization, ScoreProfile::Masculinization] {
+        let mut events = Vec::new();
+        let result = analyzer.analyze_wav_with_progress(
+            &path,
+            profile,
+            Some(&mut |event| events.push(event)),
+        );
+        assert_eq!(events.first().unwrap().stage, ProgressStage::LoadingAudio);
+        assert!(
+            events
+                .iter()
+                .any(|e| e.stage == ProgressStage::DetectingSpeech)
+        );
+        assert!(matches!(result, Err(CoreError::Status { code: 5, .. })));
+    }
     std::fs::remove_file(&path).unwrap();
     for (profile, result) in results {
         eprintln!("Actual silence rejection for {profile:?} (not speech inference): {result:?}");

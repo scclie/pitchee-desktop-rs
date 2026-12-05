@@ -4,7 +4,16 @@
 //! libraries: dynamic loading executes native code in this process
 use libloading::Library;
 mod options;
+mod pcm;
+pub use pcm::{Pcm, PcmError};
+#[cfg(test)]
+mod abi_tests;
+mod callbacks;
+mod progress;
+pub use callbacks::{CallbackError, VadInterval};
+use callbacks::{ProgressCallback, ProgressState, VadCallback, VadState};
 pub use options::{AnalyzerOptions, OptionsError, ScoreProfile, android_threads_for_processors};
+pub use progress::{Progress, ProgressStage};
 use std::{
     error::Error,
     ffi::{CStr, CString, c_char, c_void},
@@ -28,8 +37,6 @@ type Create = unsafe extern "C" fn(
     usize,
 ) -> i32;
 type Destroy = unsafe extern "C" fn(*mut c_void);
-// the progress pointer stays opaque because we always pass None for the callback
-type ProgressCallback = Option<unsafe extern "C" fn(*const c_void, *mut c_void)>;
 type AnalyzeWav = unsafe extern "C" fn(
     *mut c_void,
     *const c_char,
@@ -41,6 +48,30 @@ type AnalyzeWav = unsafe extern "C" fn(
     usize,
 ) -> i32;
 type StringFree = unsafe extern "C" fn(*mut c_char);
+type AnalyzePcm = unsafe extern "C" fn(
+    *mut c_void,
+    *const f32,
+    usize,
+    i32,
+    i32,
+    i32,
+    ProgressCallback,
+    *mut c_void,
+    *mut *mut c_char,
+    *mut c_char,
+    usize,
+) -> i32;
+type DetectVad = unsafe extern "C" fn(
+    *mut c_void,
+    *const f32,
+    usize,
+    i32,
+    i32,
+    VadCallback,
+    *mut c_void,
+    *mut c_char,
+    usize,
+) -> i32;
 
 #[derive(Debug)]
 pub enum CoreError {
@@ -54,6 +85,7 @@ pub enum CoreError {
     },
     UnexpectedNull(&'static str),
     InvalidUtf8(std::str::Utf8Error),
+    Callback(CallbackError),
 }
 
 impl fmt::Display for CoreError {
@@ -73,6 +105,7 @@ impl fmt::Display for CoreError {
                 write!(f, "Core {operation} succeeded with a null output")
             }
             Self::InvalidUtf8(error) => write!(f, "Core returned invalid UTF-8 JSON: {error}"),
+            Self::Callback(error) => write!(f, "Core callback failed: {error}"),
         }
     }
 }
@@ -95,6 +128,8 @@ pub struct Analyzer {
     handle: NonNull<c_void>,
     destroy: Destroy,
     analyze: AnalyzeWav,
+    analyze_pcm: AnalyzePcm,
+    detect_vad: DetectVad,
     free: StringFree,
     _thread_confined: PhantomData<Rc<()>>,
     // keep this alive until Drop destroys the handle, and never let function pointers escape
@@ -129,9 +164,9 @@ impl Analyzer {
         let _library_path = path_string(library)?;
         let models = path_string(models)?;
         // SAFETY: the configured trusted library implements the pinned C ABI
-        // all four signatures match its headers, and copied function pointers
+        // signatures match its headers, and copied function pointers
         // stay private and are used only while this library is alive
-        let (library, create, destroy, analyze, free) = unsafe {
+        let (library, create, destroy, analyze, analyze_pcm, detect_vad, free) = unsafe {
             let library = Library::new(library).map_err(CoreError::Library)?;
             let create = *library
                 .get::<Create>(b"pitchee_analyzer_create\0")
@@ -145,7 +180,21 @@ impl Analyzer {
             let free = *library
                 .get::<StringFree>(b"pitchee_string_free\0")
                 .map_err(CoreError::Library)?;
-            (library, create, destroy, analyze, free)
+            let analyze_pcm = *library
+                .get::<AnalyzePcm>(b"pitchee_analyze_pcm\0")
+                .map_err(CoreError::Library)?;
+            let detect_vad = *library
+                .get::<DetectVad>(b"pitchee_analyzer_detect_vad\0")
+                .map_err(CoreError::Library)?;
+            (
+                library,
+                create,
+                destroy,
+                analyze,
+                analyze_pcm,
+                detect_vad,
+                free,
+            )
         };
         let mut handle = ptr::null_mut();
         let mut error = [0; 4096];
@@ -178,6 +227,8 @@ impl Analyzer {
             handle,
             destroy,
             analyze,
+            analyze_pcm,
+            detect_vad,
             free,
             _thread_confined: PhantomData,
             _library: library,
@@ -194,30 +245,120 @@ impl Analyzer {
         path: &Path,
         profile: ScoreProfile,
     ) -> Result<String, CoreError> {
+        self.analyze_wav_with_progress(path, profile, None)
+    }
+
+    /// progress borrows the closure on this thread until native completion
+    /// the first callback failure wins over native status, null output and UTF-8 errors
+    /// later callbacks are skipped and every native JSON allocation is freed before return
+    /// unwind panics are caught inside C callbacks, payload cleanup is deferred until after JSON cleanup
+    /// a panic from payload cleanup is caught and its secondary payload is forgotten
+    /// abort builds and aborting panic hooks cannot recover
+    pub fn analyze_wav_with_progress(
+        &mut self,
+        path: &Path,
+        profile: ScoreProfile,
+        progress: Option<&mut dyn FnMut(Progress)>,
+    ) -> Result<String, CoreError> {
         let path = path_string(path)?;
+        let mut state = ProgressState::new(progress);
+        let (callback, data) = state.native();
         let mut json = ptr::null_mut();
         let mut error = [0; 4096];
         // SAFETY: unique access to the live analyzer. all buffers outlive this
-        // synchronous call, with a typed profile and no callback or user data
+        // synchronous call, with stack callback state and a typed profile
         let status = unsafe {
             (self.analyze)(
                 self.handle.as_ptr(),
                 path.as_ptr(),
                 profile as i32,
-                None,
-                ptr::null_mut(),
+                callback,
+                data,
                 &mut json,
                 error.as_mut_ptr(),
                 error.len(),
             )
         };
+        self.finish_json("WAV analysis", status, json, &error, state.error)
+    }
+
+    /// forwards validated samples unchanged, native Core performs channel averaging and resampling
+    /// progress follows the borrowing and error precedence of analyze_wav_with_progress
+    pub fn analyze_pcm(
+        &mut self,
+        pcm: Pcm<'_>,
+        profile: ScoreProfile,
+        progress: Option<&mut dyn FnMut(Progress)>,
+    ) -> Result<String, CoreError> {
+        let mut state = ProgressState::new(progress);
+        let (callback, data) = state.native();
+        let mut json = ptr::null_mut();
+        let mut error = [0; 4096];
+        // SAFETY: validated samples and exclusive stack state outlive the synchronous call
+        let status = unsafe {
+            (self.analyze_pcm)(
+                self.handle.as_ptr(),
+                pcm.samples().as_ptr(),
+                pcm.samples().len(),
+                pcm.sample_rate(),
+                pcm.channels(),
+                profile as i32,
+                callback,
+                data,
+                &mut json,
+                error.as_mut_ptr(),
+                error.len(),
+            )
+        };
+        self.finish_json("PCM analysis", status, json, &error, state.error)
+    }
+
+    /// copies native source-timeline intervals, empty success means no detected speech
+    /// the first callback failure wins over native status and discards all partial intervals
+    pub fn detect_vad(&mut self, pcm: Pcm<'_>) -> Result<Vec<VadInterval>, CoreError> {
+        let mut state = VadState::default();
+        let mut error = [0; 4096];
+        // SAFETY: samples and exclusive collector live through synchronous same-thread callbacks
+        let status = unsafe {
+            (self.detect_vad)(
+                self.handle.as_ptr(),
+                pcm.samples().as_ptr(),
+                pcm.samples().len(),
+                pcm.sample_rate(),
+                pcm.channels(),
+                Some(callbacks::vad),
+                (&mut state as *mut VadState).cast(),
+                error.as_mut_ptr(),
+                error.len(),
+            )
+        };
+        if let Some(error) = state.error {
+            return Err(CoreError::Callback(error));
+        }
+        if status != 0 {
+            return Err(status_error("VAD detection", status, &error));
+        }
+        Ok(state.intervals)
+    }
+
+    fn finish_json(
+        &self,
+        operation: &'static str,
+        status: i32,
+        json: *mut c_char,
+        error: &[c_char],
+        callback_error: Option<CallbackError>,
+    ) -> Result<String, CoreError> {
         // set up cleanup before checking status: an error can still return memory
         // Core's allocator must free it, even on invalid UTF-8 or an early return
         let guard = NonNull::new(json).map(|ptr| JsonGuard { ptr, owner: self });
-        if status != 0 {
-            return Err(status_error("WAV analysis", status, &error));
+        if let Some(error) = callback_error {
+            return Err(CoreError::Callback(error));
         }
-        let guard = guard.ok_or(CoreError::UnexpectedNull("WAV analysis"))?;
+        if status != 0 {
+            return Err(status_error(operation, status, error));
+        }
+        let guard = guard.ok_or(CoreError::UnexpectedNull(operation))?;
         // SAFETY: successful Core output is a NUL-terminated string, borrowed
         // only until guard drops. Rust copies it and never frees Core memory
         let text = unsafe { CStr::from_ptr(guard.ptr.as_ptr()) };
