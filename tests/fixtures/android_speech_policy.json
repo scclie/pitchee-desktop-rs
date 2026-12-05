@@ -1,0 +1,32 @@
+{
+  "pin": "28d5bc57c3461da79d778c4376b5eb223ba5faae",
+  "sources": [
+    {"path": "feature/analysis/SpeechIntervalTracker.kt", "lines": "1-50", "sha256": "97d3652b618c87811b4179272065a838b84f4263b4a27b1e97cecc8104460d2a"},
+    {"path": "feature/analysis/RecordViewModel.kt", "lines": "140-225,316-419,491-499", "sha256": "e9b25f1661707f4098ca3ed526a06f750efc5f95afd33bed9757a2b910e96182"},
+    {"path": "data/audio/AudioRecorder.kt", "lines": "176-180", "sha256": "c6af12c2d6a6b4bbc5d094ca00cee3163aff3d35c1762a919e84720cb915cd6f"}
+  ],
+  "constants": {"sample_rate": 16000, "chunk_frames": 400, "step_millis": 300, "window_seconds": 0.9, "epsilon_seconds": 0.001, "minimum_elapsed_seconds": 5, "minimum_speech_seconds": 5, "maximum_elapsed_seconds": 60},
+  "unions": [
+    {"name": "overlap_nested_adjacent_duplicate", "input": [[2,4],[0,2],[1,3],[2,4],[1,1.5]], "merged": [[0,4]], "total": 4},
+    {"name": "inside_epsilon_counts_gap", "input": [[0,1],[1.0009,2]], "merged": [[0,2]], "total": 2},
+    {"name": "exact_epsilon_counts_gap", "input": [[0,1],[1.001,2]], "merged": [[0,2]], "total": 2},
+    {"name": "outside_epsilon", "input": [[0,1],[1.0011,2]], "merged": [[0,1],[1.0011,2]], "total": 1.9989},
+    {"name": "negative_source_parity", "input": [[-2,-1],[-1.001,0.5]], "merged": [[-2,0.5]], "total": 2.5},
+    {"name": "out_of_order_bridge", "input": [[4,5],[0,1],[0.999,4.001]], "merged": [[0,5]], "total": 5}
+  ],
+  "windows": [
+    {"chunks": [400,4400,4800,4800,4800], "events": [null,[0,4800],[0,9600],[0,14400],[4800,19200]], "force": [4800,19200]},
+    {"chunks": [4799,2,4798,2], "events": [null,[0,4801],null,[0,9601]], "force": [0,9601]},
+    {"chunks": [20000,3999,1], "events": [[5600,20000],null,[9600,24000]], "force": [9600,24000]},
+    {"chunks": [0,399], "events": [null,null], "force": [0,399]}
+  ],
+  "finish": [
+    {"frames": 79984, "speech": 5, "eligible": false, "auto_stop": false},
+    {"frames": 80000, "speech": 4.999, "eligible": false, "auto_stop": false},
+    {"frames": 80000, "speech": 5, "eligible": true, "auto_stop": false},
+    {"frames": 959999, "speech": 5, "eligible": true, "auto_stop": false},
+    {"frames": 960000, "speech": 0, "eligible": false, "auto_stop": true},
+    {"frames": 960000, "speech": 5, "eligible": true, "auto_stop": true},
+    {"frames": 960400, "speech": 5, "eligible": true, "auto_stop": true}
+  ]
+}
