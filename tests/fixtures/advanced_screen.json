@@ -1,0 +1,21 @@
+{
+  "android_commit": "28d5bc57c3461da79d778c4376b5eb223ba5faae",
+  "material3": "1.4.0",
+  "artifacts": {
+    "SettingsScreen.kt": "39745279b68d60ce309108ab2968c78c6d39ee4c42991e5561b1ee3a29acd608",
+    "SegmentedChoice.kt": "5f80173b9bd55a71cbabd96ffef9ee4e9314c17029454d537163430746e96430",
+    "Slider.kt": "7d934ad8abe4345e9e959dd84fd94826e91661d5e715671ad3c1bd99405d6a90",
+    "SliderTokens.kt": "27f9bcbad619b87083eeb8761f492846420140bfdf52c8049ff9b55c6308dea7",
+    "Button.kt": "c379b30a478b84c2b16669f0a7f7e1f48292886c88b70f9bd4569d8221c06355",
+    "FilledTonalButtonTokens.kt": "e4775f4bd66bd864b3b1c5bcb0ee652f4394f9a6b97b65b445a8fb16ef038540"
+  },
+  "labels": ["Minimum pitch", "Maximum pitch", "Minimum confidence", "Break sensitivity", "F0 sample rate (per second)", "Analysis threads"],
+  "ranges_at_8_processors": [[50, 980], [50, 1000], [0.3, 0.99], [0, 1], [20, 60], [1, 8]],
+  "defaults_at_8_processors": [75, 350, 0.9, 0.84210527, 30, 6],
+  "value_labels": ["75 Hz", "350 Hz", "0.90", "200 ms", "30/s", "6"],
+  "group_gaps": [24, 8, 12, 24, 8],
+  "typography": {"threshold_size": 16, "threshold_line_height": 24, "group_size": 22, "group_line_height": 28},
+  "slider": {"touch_height": 48, "track_height": 16, "thumb_width": 4, "thumb_height": 44, "pressed_thumb_width": 2, "thumb_track_gap": 6, "inside_corner": 2, "stop_size": 4, "ticks_at_8_thread_min": 6, "pressed_ticks_at_8_thread_min": 7},
+  "reset": {"touch_height": 48, "container_height": 40, "min_width": 58, "padding_horizontal": 24, "container_role": "SecondaryContainer", "label_role": "OnSecondaryContainer"},
+  "segments": {"order": ["Curve", "Dots"], "height": 48, "padding": 4, "gap": 4, "radius": 16, "segment_radius": 12}
+}

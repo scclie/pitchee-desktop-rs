@@ -1,4 +1,5 @@
 mod about;
+mod advanced;
 pub mod app;
 pub mod more;
 pub mod onboarding;

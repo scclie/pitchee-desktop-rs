@@ -30,12 +30,15 @@ pub struct AppRoot {
     selected_goal: Option<VoicePreference>,
     palette: Palette,
     passages: PassageSettings,
+    advanced: crate::advanced::AdvancedSettings,
     generation: u64,
     saving: bool,
     task: Option<Task<()>>,
     finish_subscription: Option<Subscription>,
     focus: FocusHandle,
     _appearance: Subscription,
+    #[cfg(test)]
+    settings_gate: Option<tests::SaveGate>,
 }
 
 impl AppRoot {
@@ -56,12 +59,15 @@ impl AppRoot {
             selected_goal: None,
             palette: Palette::default(),
             passages: PassageSettings::default(),
+            advanced: crate::advanced::AdvancedSettings::default(),
             generation: 0,
             saving: false,
             task: None,
             finish_subscription: None,
             focus,
             _appearance: cx.observe_window_appearance(window, |_, _, cx| cx.notify()),
+            #[cfg(test)]
+            settings_gate: None,
         };
         root.load(window, cx);
         root
@@ -78,6 +84,16 @@ impl AppRoot {
 
     pub fn selected_passages(&self) -> &PassageSettings {
         &self.passages
+    }
+
+    pub fn selected_advanced(&self) -> crate::advanced::AdvancedSettings {
+        self.advanced
+    }
+
+    pub fn analyzer_options(
+        &self,
+    ) -> Result<crate::core::AnalyzerOptions, crate::core::OptionsError> {
+        self.advanced.core.analyzer_options()
     }
 
     fn load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -100,6 +116,7 @@ impl AppRoot {
                         root.store = Some(store);
                         root.palette = snapshot.theme_palette;
                         root.passages = snapshot.passages.clone();
+                        root.advanced = snapshot.advanced;
                         if snapshot.has_completed_onboarding() {
                             root.show_shell(snapshot.effective_preference(), window, cx);
                         } else {
@@ -141,6 +158,17 @@ impl AppRoot {
             shell.set_goal(preference, cx);
             shell.set_palette(self.palette, cx);
             shell.set_passages(self.passages.clone(), cx);
+            shell.set_advanced(
+                self.advanced,
+                self.store
+                    .as_ref()
+                    .map_or(1, ConfigStore::advanced_thread_cap),
+                self.store.as_ref().map_or_else(
+                    crate::advanced::AdvancedSettings::default,
+                    ConfigStore::advanced_defaults,
+                ),
+                cx,
+            );
             shell
         });
         self.finish_subscription = Some(cx.subscribe_in(
@@ -177,10 +205,17 @@ impl AppRoot {
         self.generation += 1;
         let generation = self.generation;
         let work_change = change.clone();
+        #[cfg(test)]
+        let gate = self.settings_gate.take();
         let work = cx.background_executor().spawn(async move {
+            #[cfg(test)]
+            if let Some(gate) = gate {
+                gate.await;
+            }
             match work_change {
                 SettingsChange::Goal(preference) => store.update_preference(preference),
                 SettingsChange::Palette(palette) => store.update_palette(palette),
+                SettingsChange::Advanced(update) => store.update_advanced(update),
                 SettingsChange::Passage(PassageChange::Source(source)) => {
                     store.update_passage_source(source)
                 }
@@ -206,6 +241,9 @@ impl AppRoot {
                 }
                 let confirmed = result.as_ref().ok().cloned();
                 let accepted = shell.update(cx, |shell, cx| match change {
+                    SettingsChange::Advanced(_) => {
+                        shell.advanced_saved(request, result.map(|s| s.advanced), cx)
+                    }
                     SettingsChange::Goal(_) => {
                         shell.goal_saved(request, result.map(|s| s.effective_preference()), cx)
                     }
@@ -222,6 +260,7 @@ impl AppRoot {
                         root.selected_goal = Some(snapshot.effective_preference());
                         root.palette = snapshot.theme_palette;
                         root.passages = snapshot.passages.clone();
+                        root.advanced = snapshot.advanced;
                         shell.update(cx, |shell, cx| {
                             shell.set_goal(snapshot.effective_preference(), cx);
                             shell.set_palette(snapshot.theme_palette, cx);
@@ -264,6 +303,7 @@ impl AppRoot {
                     Ok(snapshot) => {
                         root.palette = snapshot.theme_palette;
                         root.passages = snapshot.passages.clone();
+                        root.advanced = snapshot.advanced;
                         root.show_shell(snapshot.effective_preference(), window, cx);
                     }
                     Err(error) => {
@@ -336,6 +376,426 @@ impl Render for AppRoot {
 mod tests {
     use super::*;
     use gpui::{TestAppContext, size};
+
+    #[derive(Clone, Default)]
+    pub(super) struct SaveGate(std::sync::Arc<std::sync::Mutex<(bool, Option<std::task::Waker>)>>);
+
+    impl SaveGate {
+        fn release(&self) {
+            let mut state = self.0.lock().unwrap();
+            state.0 = true;
+            if let Some(waker) = state.1.take() {
+                waker.wake();
+            }
+        }
+    }
+
+    impl std::future::Future for SaveGate {
+        type Output = ();
+        fn poll(
+            self: std::pin::Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<()> {
+            let mut state = self.0.lock().unwrap();
+            if state.0 {
+                std::task::Poll::Ready(())
+            } else {
+                state.1 = Some(cx.waker().clone());
+                std::task::Poll::Pending
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn advanced_gated_rapid_pointer_drag_persists_latest_after_more_remount(
+        cx: &mut TestAppContext,
+    ) {
+        let directory = tempfile::tempdir().unwrap();
+        let store =
+            ConfigStore::with_processors(directory.path().join("private/preferences.json"), 8);
+        store.complete(VoicePreference::Feminine).unwrap();
+        let (root, cx) =
+            cx.add_window_view(|window, cx| AppRoot::with_store(store.clone(), window, cx));
+        cx.simulate_resize(size(px(640.), px(1000.)));
+        cx.run_until_parked();
+        for id in ["nav_more", "more-settings", "settings-advanced"] {
+            let bounds = cx.debug_bounds(id).unwrap();
+            cx.simulate_click(bounds.center(), Default::default());
+        }
+        let gate = SaveGate::default();
+        cx.update(|_, cx| root.update(cx, |r, _| r.settings_gate = Some(gate.clone())));
+        let slider = cx.debug_bounds("advanced-max").unwrap();
+        cx.simulate_mouse_down(slider.center(), gpui::MouseButton::Left, Default::default());
+        for n in 0..200 {
+            let x = slider.left() + slider.size.width * (n as f32 / 199.);
+            cx.simulate_mouse_move(
+                gpui::point(x, slider.center().y),
+                gpui::MouseButton::Left,
+                Default::default(),
+            );
+        }
+        let outside = gpui::point(slider.right() + px(100.), slider.bottom() + px(100.));
+        let drag_focus = cx.update(|window, cx| window.focused(cx).unwrap());
+        for width in [599., 600.] {
+            cx.simulate_resize(size(px(width), px(1000.)));
+            cx.run_until_parked();
+            assert!(cx.update(|window, _| drag_focus.is_focused(window)));
+        }
+        cx.simulate_mouse_move(outside, gpui::MouseButton::Left, Default::default());
+        cx.simulate_mouse_up(outside, gpui::MouseButton::Left, Default::default());
+        assert!(root.read_with(cx, |r, _| r.saving));
+        assert_eq!(
+            store.load().unwrap().advanced.core.max_f0_hz(),
+            350.,
+            "gate holds the actual first disk write"
+        );
+        let queued = root.read_with(cx, |r, cx| match &r.page {
+            Page::Shell(shell) => super::super::shell::tests::advanced_pending_len(shell.read(cx)),
+            _ => panic!("shell"),
+        });
+        assert_eq!(
+            queued, 1,
+            "two hundred pointer changes retain one latest field"
+        );
+        let nav = cx.debug_bounds("nav_pitch").unwrap();
+        cx.simulate_click(nav.center(), Default::default());
+        for id in ["nav_more", "more-settings", "settings-advanced"] {
+            let bounds = cx.debug_bounds(id).unwrap();
+            cx.simulate_click(bounds.center(), Default::default());
+        }
+        let focus = cx.update(|window, cx| window.focused(cx).unwrap());
+        gate.release();
+        cx.run_until_parked();
+        assert!(!root.read_with(cx, |r, _| r.saving));
+        assert_eq!(store.load().unwrap().advanced.core.max_f0_hz(), 1000.);
+        assert_eq!(
+            root.read_with(cx, |r, _| r.selected_advanced().core.max_f0_hz()),
+            1000.
+        );
+        assert!(cx.update(|window, _| focus.is_focused(window)));
+        let remounted = root.read_with(cx, |r, cx| match &r.page {
+            Page::Shell(shell) => super::super::shell::tests::mounted_more(shell.read(cx)),
+            _ => panic!("shell"),
+        });
+        assert_eq!(
+            remounted.read_with(cx, |m, _| m.advanced_draft.as_ref().unwrap().label(1)),
+            "1000 Hz",
+            "remounted visible value follows the retained accepted intent"
+        );
+    }
+
+    #[gpui::test]
+    fn advanced_remount_local_raw_edit_wins_older_acknowledgment(cx: &mut TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        let store =
+            ConfigStore::with_processors(directory.path().join("private/preferences.json"), 8);
+        store.complete(VoicePreference::Feminine).unwrap();
+        let (root, cx) =
+            cx.add_window_view(|window, cx| AppRoot::with_store(store.clone(), window, cx));
+        cx.simulate_resize(size(px(640.), px(1000.)));
+        cx.run_until_parked();
+        for id in ["nav_more", "more-settings", "settings-advanced"] {
+            let bounds = cx.debug_bounds(id).unwrap();
+            cx.simulate_click(bounds.center(), Default::default());
+        }
+        let older = SaveGate::default();
+        cx.update(|_, cx| root.update(cx, |r, _| r.settings_gate = Some(older.clone())));
+        let bounds = cx.debug_bounds("advanced-max").unwrap();
+        cx.simulate_click(bounds.center(), Default::default());
+        cx.simulate_keystrokes("end");
+        let nav = cx.debug_bounds("nav_pitch").unwrap();
+        cx.simulate_click(nav.center(), Default::default());
+        for id in ["nav_more", "more-settings", "settings-advanced"] {
+            let bounds = cx.debug_bounds(id).unwrap();
+            cx.simulate_click(bounds.center(), Default::default());
+        }
+        let more = root.read_with(cx, |r, cx| match &r.page {
+            Page::Shell(shell) => super::super::shell::tests::mounted_more(shell.read(cx)),
+            _ => panic!("shell"),
+        });
+        cx.update(|window, cx| more.read(cx).focus[5].focus(window));
+        cx.simulate_keystrokes("home");
+        let newer = SaveGate::default();
+        cx.update(|_, cx| root.update(cx, |r, _| r.settings_gate = Some(newer.clone())));
+        older.release();
+        cx.run_until_parked();
+        assert_eq!(
+            root.read_with(cx, |r, _| r.selected_advanced().core.max_f0_hz()),
+            525.
+        );
+        assert_eq!(
+            more.read_with(cx, |m, _| m.advanced_draft.as_ref().unwrap().label(1)),
+            "50 Hz",
+            "new local raw edit survives an older acknowledgment"
+        );
+        newer.release();
+        cx.run_until_parked();
+        assert_eq!(store.load().unwrap().advanced.core.max_f0_hz(), 70.);
+        assert_eq!(
+            more.read_with(cx, |m, _| m.advanced_draft.as_ref().unwrap().label(1)),
+            "50 Hz",
+            "own effective acknowledgment does not normalize the raw label"
+        );
+    }
+
+    #[gpui::test]
+    fn advanced_short_failure_immediately_reveals_error_and_retry_without_refocusing(
+        cx: &mut TestAppContext,
+    ) {
+        let directory = tempfile::tempdir().unwrap();
+        let store =
+            ConfigStore::with_processors(directory.path().join("private/preferences.json"), 8);
+        store.complete(VoicePreference::Feminine).unwrap();
+        let bytes = std::fs::read(store.path()).unwrap();
+        let (root, cx) =
+            cx.add_window_view(|window, cx| AppRoot::with_store(store.clone(), window, cx));
+        cx.simulate_resize(size(px(640.), px(1000.)));
+        cx.run_until_parked();
+        for id in ["nav_more", "more-settings", "settings-advanced"] {
+            let bounds = cx.debug_bounds(id).unwrap();
+            cx.simulate_click(bounds.center(), Default::default());
+        }
+        cx.simulate_resize(size(px(320.), px(350.)));
+        cx.simulate_keystrokes("tab tab tab tab");
+        let slider = cx.debug_bounds("advanced-min").unwrap();
+        let viewport = cx.debug_bounds("more-scroll").unwrap();
+        assert!(slider.top() >= viewport.top() && slider.bottom() <= viewport.bottom());
+        let focus = cx.update(|window, cx| window.focused(cx).unwrap());
+        std::fs::write(store.path(), b"broken").unwrap();
+        cx.simulate_keystrokes("end");
+        cx.run_until_parked();
+        let more = root.read_with(cx, |r, cx| match &r.page {
+            Page::Shell(shell) => super::super::shell::tests::mounted_more(shell.read(cx)),
+            _ => panic!("shell"),
+        });
+        assert!(more.read_with(cx, |m, _| m.advanced_error.is_some()));
+        assert!(cx.update(|window, _| focus.is_focused(window)));
+        assert_eq!(
+            root.read_with(cx, |r, _| r.selected_advanced().core.min_f0_hz()),
+            75.
+        );
+        let error = cx.debug_bounds("advanced-error").unwrap();
+        let retry = cx.debug_bounds("advanced-retry").unwrap();
+        let viewport = cx.debug_bounds("more-scroll").unwrap();
+        assert!(
+            error.top() >= viewport.top() && error.bottom() <= viewport.bottom(),
+            "failure is immediately visible: {error:?} in {viewport:?}"
+        );
+        assert!(
+            retry.top() >= viewport.top() && retry.bottom() <= viewport.bottom(),
+            "retry is immediately reachable"
+        );
+        std::fs::write(store.path(), bytes).unwrap();
+        cx.simulate_click(retry.center(), Default::default());
+        cx.run_until_parked();
+        assert!(more.read_with(cx, |m, _| m.advanced_error.is_none()));
+        assert_eq!(store.load().unwrap().advanced.core.min_f0_hz(), 980.);
+    }
+
+    #[gpui::test]
+    fn advanced_real_route_drag_keyboard_raw_and_restart(cx: &mut TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        let store =
+            ConfigStore::with_processors(directory.path().join("private/preferences.json"), 8);
+        store.complete(VoicePreference::Feminine).unwrap();
+        let (root, cx) =
+            cx.add_window_view(|window, cx| AppRoot::with_store(store.clone(), window, cx));
+        cx.simulate_resize(size(px(640.), px(1000.)));
+        cx.run_until_parked();
+        for id in ["nav_more", "more-settings", "settings-advanced"] {
+            let bounds = cx.debug_bounds(id).unwrap();
+            cx.simulate_click(bounds.center(), Default::default());
+        }
+        for id in super::super::advanced::IDS {
+            let bounds = cx.debug_bounds(id).expect("source slider");
+            cx.simulate_click(bounds.center(), Default::default());
+            cx.simulate_keystrokes("home end left");
+        }
+        cx.run_until_parked();
+        assert_eq!(store.load().unwrap().advanced.core.threads(), 7);
+        let bounds = cx.debug_bounds("advanced-max").unwrap();
+        cx.simulate_click(bounds.center(), Default::default());
+        cx.simulate_keystrokes("home");
+        cx.run_until_parked();
+        assert_eq!(store.load().unwrap().advanced.core.max_f0_hz(), 70.);
+        assert_eq!(
+            root.read_with(cx, |r, _| r.selected_advanced().core.max_f0_hz()),
+            70.
+        );
+        assert!(root.read_with(cx, |r, _| r.analyzer_options().is_ok()));
+        let focused = cx.update(|window, cx| window.focused(cx).unwrap());
+        for width in [599., 600., 320., 600.] {
+            cx.simulate_resize(size(px(width), px(350.)));
+            cx.run_until_parked();
+            assert!(cx.update(|window, _| focused.is_focused(window)));
+            let viewport = cx.debug_bounds("more-scroll").unwrap();
+            let slider = cx.debug_bounds("advanced-max").unwrap();
+            assert!(
+                slider.top() >= viewport.top() && slider.bottom() <= viewport.bottom(),
+                "width {width}: {slider:?} in {viewport:?}"
+            );
+        }
+        let (restarted, cx) =
+            cx.add_window_view(|window, cx| AppRoot::with_store(store.clone(), window, cx));
+        cx.run_until_parked();
+        assert_eq!(
+            restarted.read_with(cx, |r, _| r.selected_advanced()),
+            store.load().unwrap().advanced
+        );
+    }
+
+    #[gpui::test]
+    fn advanced_rapid_reset_navigation_error_retry_and_release(cx: &mut TestAppContext) {
+        use crate::advanced::{AdvancedSettings, PitchChartStyle};
+        let directory = tempfile::tempdir().unwrap();
+        let store =
+            ConfigStore::with_processors(directory.path().join("private/preferences.json"), 16);
+        store.complete(VoicePreference::Masculine).unwrap();
+        store.update_palette(Palette::Ocean).unwrap();
+        let (root, cx) =
+            cx.add_window_view(|window, cx| AppRoot::with_store(store.clone(), window, cx));
+        cx.simulate_resize(size(px(640.), px(1000.)));
+        cx.run_until_parked();
+        for id in ["nav_more", "more-settings", "settings-advanced"] {
+            let bounds = cx.debug_bounds(id).unwrap();
+            cx.simulate_click(bounds.center(), Default::default());
+        }
+        let more = root.read_with(cx, |r, cx| match &r.page {
+            Page::Shell(shell) => super::super::shell::tests::mounted_more(shell.read(cx)),
+            _ => panic!("shell"),
+        });
+        cx.update(|window, cx| more.read(cx).focus[4].focus(window));
+        cx.update(|window, cx| {
+            for _ in 0..200 {
+                keys_without_parking(window, cx, "right left");
+            }
+            keys_without_parking(window, cx, "end");
+            more.read(cx).focus[3].focus(window);
+            keys_without_parking(window, cx, "enter");
+            more.read(cx).focus[1].focus(window);
+            keys_without_parking(window, cx, "enter");
+            more.read(cx).focus[5].focus(window);
+            keys_without_parking(window, cx, "home");
+        });
+        assert!(root.read_with(cx, |r, _| r.saving));
+        let raw_focus = cx.update(|window, cx| window.focused(cx).unwrap());
+        cx.run_until_parked();
+        assert!(cx.update(|window, _| raw_focus.is_focused(window)));
+        let confirmed = store.load().unwrap();
+        assert_eq!(confirmed.advanced.core.min_f0_hz(), 75.);
+        assert_eq!(confirmed.advanced.core.max_f0_hz(), 70.);
+        assert_eq!(confirmed.advanced.core.threads(), 8);
+        assert_eq!(
+            confirmed.advanced.pitch.chart_style(),
+            PitchChartStyle::Dots
+        );
+        assert_eq!(confirmed.effective_preference(), VoicePreference::Masculine);
+        assert_eq!(confirmed.theme_palette, Palette::Ocean);
+        assert_eq!(
+            more.read_with(cx, |m, _| m.advanced_draft.as_ref().unwrap().values[1]),
+            50.
+        );
+        let bytes = std::fs::read(store.path()).unwrap();
+        assert!(
+            !root.read_with(cx, |r, _| r.saving),
+            "all accepted work drains"
+        );
+        std::fs::write(store.path(), b"broken").unwrap();
+        cx.update(|window, cx| keys_without_parking(window, cx, "end left left"));
+        assert!(
+            root.read_with(cx, |r, _| r.saving),
+            "new input starts a save"
+        );
+        cx.run_until_parked();
+        assert!(more.read_with(cx, |m, _| m.advanced_error.is_some()));
+        assert!(!root.read_with(cx, |r, _| r.saving));
+        assert_eq!(std::fs::read(store.path()).unwrap(), b"broken");
+        std::fs::write(store.path(), bytes).unwrap();
+        cx.run_until_parked();
+        assert_eq!(
+            store.load().unwrap().advanced.core.max_f0_hz(),
+            70.,
+            "failure does not automatically retry"
+        );
+        cx.simulate_keystrokes("tab tab tab tab tab");
+        let retry = cx.debug_bounds("advanced-retry").unwrap();
+        let viewport = cx.debug_bounds("more-scroll").unwrap();
+        assert!(retry.top() >= viewport.top() && retry.bottom() <= viewport.bottom());
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(store.load().unwrap().advanced.core.max_f0_hz(), 982.);
+        assert!(more.read_with(cx, |m, _| m.advanced_error.is_none()));
+        cx.update(|window, cx| {
+            more.read(cx).focus[4].focus(window);
+            keys_without_parking(window, cx, "home end left");
+        });
+        assert!(root.read_with(cx, |r, _| r.saving));
+        let weak_more = more.downgrade();
+        cx.update(|window, cx| {
+            keys_without_parking(
+                window,
+                cx,
+                "shift-tab shift-tab shift-tab shift-tab shift-tab up up up enter",
+            )
+        });
+        drop(more);
+        cx.run_until_parked();
+        assert_eq!(store.load().unwrap().advanced.core.min_f0_hz(), 971.);
+        assert!(weak_more.upgrade().is_none());
+        assert_ne!(
+            root.read_with(cx, |r, _| r.selected_advanced()),
+            AdvancedSettings::defaults_for_processors(16)
+        );
+        let weak_root = root.downgrade();
+        cx.update(|window, _| window.remove_window());
+        drop(root);
+        cx.run_until_parked();
+        cx.cx.update(|_| {});
+        assert!(weak_root.upgrade().is_none());
+    }
+
+    #[gpui::test]
+    fn advanced_inflight_close_does_not_retain_views(cx: &mut TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        let store =
+            ConfigStore::with_processors(directory.path().join("private/preferences.json"), 8);
+        store.complete(VoicePreference::Feminine).unwrap();
+        let (root, cx) =
+            cx.add_window_view(|window, cx| AppRoot::with_store(store.clone(), window, cx));
+        cx.simulate_resize(size(px(640.), px(1000.)));
+        cx.run_until_parked();
+        for id in ["nav_more", "more-settings", "settings-advanced"] {
+            let bounds = cx.debug_bounds(id).unwrap();
+            cx.simulate_click(bounds.center(), Default::default());
+        }
+        let (weak_shell, more) = root.read_with(cx, |r, cx| match &r.page {
+            Page::Shell(shell) => (
+                shell.downgrade(),
+                super::super::shell::tests::mounted_more(shell.read(cx)),
+            ),
+            _ => panic!("shell"),
+        });
+        cx.update(|window, cx| {
+            more.read(cx).focus[4].focus(window);
+            keys_without_parking(window, cx, "end left left");
+        });
+        assert!(root.read_with(cx, |r, _| r.saving));
+        let weak_more = more.downgrade();
+        drop(more);
+        let weak_root = root.downgrade();
+        cx.update(|window, _| window.remove_window());
+        drop(root);
+        cx.run_until_parked();
+        cx.cx.update(|_| {});
+        assert!(weak_root.upgrade().is_none());
+        assert!(weak_shell.upgrade().is_none());
+        assert!(weak_more.upgrade().is_none());
+        assert_eq!(
+            store.load().unwrap().advanced.core.min_f0_hz(),
+            980.,
+            "already active disk operation can finish after close"
+        );
+    }
 
     #[gpui::test]
     fn passages_real_route_source_editor_save_restart_and_failure(cx: &mut TestAppContext) {

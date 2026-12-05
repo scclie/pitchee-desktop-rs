@@ -77,16 +77,16 @@ fn wrap(
     lines
 }
 
-pub(super) struct OnboardingText(pub &'static str, pub f32);
+pub(super) struct OnboardingText<T = &'static str>(pub T, pub f32);
 
-impl IntoElement for OnboardingText {
+impl<T: AsRef<str> + Clone + 'static> IntoElement for OnboardingText<T> {
     type Element = Self;
     fn into_element(self) -> Self {
         self
     }
 }
 
-impl Element for OnboardingText {
+impl<T: AsRef<str> + Clone + 'static> Element for OnboardingText<T> {
     type RequestLayoutState = (Rc<RefCell<Vec<ShapedLine>>>, Pixels);
     type PrepaintState = ();
 
@@ -111,7 +111,7 @@ impl Element for OnboardingText {
             .to_pixels(font_size.into(), window.rem_size());
         let lines = Rc::new(RefCell::new(Vec::new()));
         let state = lines.clone();
-        let text = self.0;
+        let text = self.0.clone();
         let spacing = self.1;
         let layout = window.request_measured_layout(
             Default::default(),
@@ -120,7 +120,7 @@ impl Element for OnboardingText {
                     AvailableSpace::Definite(width) => Some(width),
                     _ => None,
                 });
-                let wrapped = wrap(text, spacing, &style, font_size, width, window);
+                let wrapped = wrap(text.as_ref(), spacing, &style, font_size, width, window);
                 let measured = size(
                     wrapped
                         .iter()

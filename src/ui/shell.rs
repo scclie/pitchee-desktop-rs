@@ -33,6 +33,13 @@ pub struct Shell {
     pending: Option<VoicePreference>,
     error: Option<String>,
     request: u64,
+    advanced: crate::advanced::AdvancedSettings,
+    thread_cap: usize,
+    advanced_defaults: crate::advanced::AdvancedSettings,
+    advanced_subscription: Option<Subscription>,
+    advanced_pending: super::advanced::Pending,
+    advanced_active: Option<(u64, crate::advanced::AdvancedUpdate)>,
+    advanced_error: Option<String>,
     _appearance: Subscription,
 }
 
@@ -41,6 +48,7 @@ pub enum SettingsChange {
     Goal(VoicePreference),
     Palette(Palette),
     Passage(PassageChange),
+    Advanced(crate::advanced::AdvancedUpdate),
 }
 
 pub struct SettingsUpdate {
@@ -74,6 +82,13 @@ impl Shell {
             pending: None,
             error: None,
             request: 0,
+            advanced: crate::advanced::AdvancedSettings::default(),
+            thread_cap: 1,
+            advanced_defaults: crate::advanced::AdvancedSettings::default(),
+            advanced_subscription: None,
+            advanced_pending: super::advanced::Pending::default(),
+            advanced_active: None,
+            advanced_error: None,
             _appearance: cx.observe_window_appearance(window, |shell, _, cx| {
                 shell.refresh_more(cx);
                 cx.notify();
@@ -88,6 +103,69 @@ impl Shell {
     pub(crate) fn set_goal(&mut self, goal: VoicePreference, cx: &mut Context<Self>) {
         self.goal = goal;
         self.refresh_more(cx);
+    }
+
+    pub(crate) fn set_advanced(
+        &mut self,
+        settings: crate::advanced::AdvancedSettings,
+        cap: usize,
+        defaults: crate::advanced::AdvancedSettings,
+        cx: &mut Context<Self>,
+    ) {
+        self.advanced = settings;
+        self.thread_cap = cap;
+        self.advanced_defaults = defaults;
+        self.refresh_more(cx);
+    }
+
+    fn advanced_busy(&self) -> bool {
+        self.advanced_active.is_some() || self.advanced_pending.len() > 0
+    }
+
+    fn dispatch_advanced(&mut self, cx: &mut Context<Self>) {
+        if self.advanced_active.is_some()
+            || self.advanced_error.is_some()
+            || self.pending.is_some()
+            || self.palette_pending.is_some()
+            || self.passage_pending
+        {
+            self.refresh_more(cx);
+            return;
+        }
+        if let Some(update) = self.advanced_pending.pop() {
+            self.request += 1;
+            self.advanced_active = Some((self.request, update));
+            cx.emit(SettingsUpdate {
+                request: self.request,
+                change: SettingsChange::Advanced(update),
+            });
+        }
+        self.refresh_more(cx);
+    }
+
+    pub(crate) fn advanced_saved(
+        &mut self,
+        request: u64,
+        result: Result<crate::advanced::AdvancedSettings, String>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some((active, update)) = self.advanced_active else {
+            return false;
+        };
+        if active != request {
+            return false;
+        }
+        self.advanced_active = None;
+        match result {
+            Ok(settings) => self.advanced = settings,
+            Err(error) => {
+                self.advanced_pending.restore(update);
+                self.advanced_error = Some(error);
+            }
+        }
+        self.dispatch_advanced(cx);
+        cx.notify();
+        true
     }
 
     pub(crate) fn set_passages(&mut self, passages: PassageSettings, cx: &mut Context<Self>) {
@@ -108,6 +186,14 @@ impl Shell {
     fn refresh_more(&self, cx: &mut Context<Self>) {
         if let Some(more) = &self.more {
             more.update(cx, |more, cx| {
+                more.advanced_defaults = self.advanced_defaults;
+                more.advanced_saved(
+                    self.advanced,
+                    self.thread_cap,
+                    self.advanced_busy(),
+                    self.advanced_error.clone(),
+                    cx,
+                );
                 more.saved(self.goal, self.pending, self.error.clone(), cx);
                 more.palette_saved(
                     self.palette,
@@ -128,6 +214,14 @@ impl Shell {
     fn mount_more(&mut self, cx: &mut Context<Self>) {
         let more = cx.new(|cx| {
             let mut more = super::more::More::new(self.goal, self.pending, self.error.clone(), cx);
+            more.advanced_defaults = self.advanced_defaults;
+            more.advanced_saved(
+                self.advanced,
+                self.thread_cap,
+                self.advanced_busy(),
+                self.advanced_error.clone(),
+                cx,
+            );
             more.palette_saved(
                 self.palette,
                 self.palette_pending,
@@ -149,6 +243,7 @@ impl Shell {
                     || shell.pending.is_some()
                     || shell.palette_pending.is_some()
                     || shell.passage_pending
+                    || shell.advanced_busy()
                 {
                     return;
                 }
@@ -168,6 +263,7 @@ impl Shell {
                     || shell.pending.is_some()
                     || shell.palette_pending.is_some()
                     || shell.passage_pending
+                    || shell.advanced_busy()
                 {
                     return;
                 }
@@ -184,6 +280,25 @@ impl Shell {
             },
         ));
         self.more = Some(more);
+        self.advanced_subscription = Some(cx.subscribe(
+            self.more.as_ref().unwrap(),
+            |shell, view, event: &super::more::AdvancedRequested, cx| {
+                if shell.more.as_ref() != Some(&view)
+                    || shell.pending.is_some()
+                    || shell.palette_pending.is_some()
+                    || shell.passage_pending
+                {
+                    return;
+                }
+                if let Some(update) = event.0 {
+                    shell.advanced_pending.push(update);
+                } else {
+                    shell.advanced_error = None;
+                }
+                shell.dispatch_advanced(cx);
+                cx.notify();
+            },
+        ));
         self.passage_subscription = Some(cx.subscribe(
             self.more.as_ref().unwrap(),
             |shell, view, event: &super::more::PassageRequested, cx| {
@@ -191,6 +306,7 @@ impl Shell {
                     || shell.pending.is_some()
                     || shell.palette_pending.is_some()
                     || shell.passage_pending
+                    || shell.advanced_busy()
                 {
                     return;
                 }
@@ -277,6 +393,7 @@ impl Shell {
             self.more_subscription = None;
             self.palette_subscription = None;
             self.passage_subscription = None;
+            self.advanced_subscription = None;
             self.selected = destination;
             if destination == Destination::More {
                 self.mount_more(cx);
@@ -485,11 +602,48 @@ impl Render for Shell {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    pub(crate) fn advanced_pending_len(shell: &Shell) -> usize {
+        shell.advanced_pending.len()
+    }
     use gpui::{KeyDownEvent, Keystroke, TestAppContext, point, size};
     use std::{cell::Cell, rc::Rc};
 
     pub(crate) fn mounted_more(shell: &Shell) -> Entity<super::super::more::More> {
         shell.more.clone().unwrap()
+    }
+
+    #[gpui::test]
+    fn advanced_active_id_survives_queued_edits_and_stale_acknowledgments(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::advanced::{AdvancedSettings, AdvancedUpdate as U};
+        let (shell, cx) =
+            cx.add_window_view(|window, cx| Shell::new(Destination::More, window, cx));
+        cx.update(|_, cx| {
+            shell.update(cx, |shell, cx| {
+                shell.advanced_pending.push(U::MinF0(100.));
+                shell.dispatch_advanced(cx);
+                let first = shell.advanced_active.unwrap().0;
+                for value in 100..1000 {
+                    shell.advanced_pending.push(U::MaxF0(value as f32));
+                }
+                assert_eq!(shell.advanced_pending.len(), 1);
+                assert_eq!(shell.advanced_active.unwrap().0, first);
+                assert!(!shell.advanced_saved(first + 1, Ok(AdvancedSettings::default()), cx));
+                assert_eq!(shell.advanced_active.unwrap().0, first);
+                assert!(shell.advanced_saved(first, Ok(AdvancedSettings::default()), cx));
+                let second = shell.advanced_active.unwrap().0;
+                assert!(second > first);
+                assert!(!shell.advanced_saved(first, Ok(AdvancedSettings::default()), cx));
+                assert_eq!(shell.advanced_active.unwrap(), (second, U::MaxF0(999.)));
+                assert!(shell.advanced_saved(second, Err("injected save failure".into()), cx));
+                assert!(shell.advanced_active.is_none());
+                assert_eq!(shell.advanced_pending.len(), 1);
+                shell.dispatch_advanced(cx);
+                assert!(shell.advanced_active.is_none());
+            })
+        });
     }
 
     fn assert_navbar_entry_reveals(page: &str, reverse: bool, cx: &mut TestAppContext) {

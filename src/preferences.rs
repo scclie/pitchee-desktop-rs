@@ -86,6 +86,14 @@ pub struct ConfigStore {
 }
 
 impl ConfigStore {
+    pub fn advanced_thread_cap(&self) -> usize {
+        self.processors.clamp(1, 8)
+    }
+
+    pub fn advanced_defaults(&self) -> AdvancedSettings {
+        AdvancedSettings::defaults_for_processors(self.processors)
+    }
+
     pub fn new(path: PathBuf) -> Self {
         Self::with_processors(path, host_processors())
     }

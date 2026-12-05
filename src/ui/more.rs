@@ -23,6 +23,7 @@ use gpui::{
 pub struct PreferenceRequested(pub VoicePreference);
 pub struct PaletteRequested(pub Palette);
 pub struct PassageRequested(pub PassageChange);
+pub struct AdvancedRequested(pub Option<crate::advanced::AdvancedUpdate>);
 
 const MENU_ITEMS: [(&str, Icon, MorePage); 5] = [
     ("Spectrum", Icon::Spectrum, MorePage::Spectrum),
@@ -43,7 +44,16 @@ pub struct More {
     palette_pending: Option<Palette>,
     palette_error: Option<String>,
     palette_request_in_view: bool,
-    focus: [FocusHandle; 9],
+    pub(super) focus: [FocusHandle; 11],
+    pub(super) advanced: crate::advanced::AdvancedSettings,
+    pub(super) advanced_defaults: crate::advanced::AdvancedSettings,
+    pub(super) advanced_draft: Option<super::advanced::Draft>,
+    pub(super) advanced_local_edits: [bool; 7],
+    pub(super) thread_cap: usize,
+    pub(super) advanced_busy: bool,
+    pub(super) advanced_error: Option<String>,
+    pub(super) advanced_drag: Option<usize>,
+    pub(super) advanced_bounds: [gpui::Bounds<gpui::Pixels>; 6],
     passages: PassageSettings,
     passage_pending: Option<PassageChange>,
     passage_busy: bool,
@@ -54,11 +64,13 @@ pub struct More {
     captured_draft: Option<(gpui::EntityId, u64)>,
     scroll: ScrollHandle,
     bounds_observer: Option<gpui::Subscription>,
+    activation_observer: Option<gpui::Subscription>,
 }
 
 impl EventEmitter<PreferenceRequested> for More {}
 impl EventEmitter<PaletteRequested> for More {}
 impl EventEmitter<PassageRequested> for More {}
+impl EventEmitter<AdvancedRequested> for More {}
 
 impl More {
     pub fn new(
@@ -83,6 +95,7 @@ impl More {
             }),
             scroll: ScrollHandle::new(),
             bounds_observer: None,
+            activation_observer: None,
             passages: PassageSettings::default(),
             passage_pending: None,
             passage_busy: false,
@@ -91,11 +104,59 @@ impl More {
             editor: None,
             editor_subscription: None,
             captured_draft: None,
+            advanced: crate::advanced::AdvancedSettings::default(),
+            advanced_defaults: crate::advanced::AdvancedSettings::default(),
+            advanced_draft: None,
+            advanced_local_edits: [false; 7],
+            thread_cap: 1,
+            advanced_busy: false,
+            advanced_error: None,
+            advanced_drag: None,
+            advanced_bounds: [gpui::Bounds::default(); 6],
         }
     }
 
     pub fn palette(&self) -> Palette {
         self.palette
+    }
+
+    pub(crate) fn advanced_saved(
+        &mut self,
+        settings: crate::advanced::AdvancedSettings,
+        cap: usize,
+        busy: bool,
+        error: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.advanced_error.is_none()
+            && error.is_some()
+            && self.page == MorePage::Settings
+            && self.settings == SettingsPage::Advanced
+        {
+            // reveal the paused writer without moving focus or scrolling a different route
+            self.scroll.scroll_to_bottom();
+        }
+        if let Some(draft) = &mut self.advanced_draft {
+            let confirmed = super::advanced::Draft::new(settings);
+            // a remounted composition may predate retained writes from the disposed view
+            for (field, value) in draft.values.iter_mut().enumerate() {
+                if !self.advanced_local_edits[field] {
+                    *value = confirmed.values[field];
+                }
+            }
+            if !self.advanced_local_edits[6] {
+                draft.style = confirmed.style;
+            }
+        }
+        self.advanced = settings;
+        self.thread_cap = cap;
+        self.advanced_busy = busy;
+        self.advanced_error = error;
+        cx.notify();
+    }
+
+    pub(super) fn advanced_enabled(&self) -> bool {
+        self.pending.is_none() && self.palette_pending.is_none() && !self.passage_busy
     }
 
     pub(crate) fn passages_saved(
@@ -210,6 +271,13 @@ impl More {
     ) {
         self.page = page;
         self.settings = settings;
+        self.advanced_drag = None;
+        if page != MorePage::Settings {
+            self.advanced_draft = None;
+            self.advanced_local_edits = [false; 7];
+        } else if self.advanced_draft.is_none() {
+            self.advanced_draft = Some(super::advanced::Draft::new(self.advanced));
+        }
         self.passage_request_in_view = false;
         if page != MorePage::Settings {
             self.editor = None;
@@ -283,6 +351,7 @@ impl More {
             ),
             (MorePage::Settings, SettingsPage::VoiceGoal)
                 if self.pending.is_none()
+                    && !self.advanced_busy
                     && self.palette_pending.is_none()
                     && self.passage_pending.is_none()
                     && !self.passage_busy =>
@@ -300,6 +369,7 @@ impl More {
             }
             (MorePage::Settings, SettingsPage::Theme)
                 if self.pending.is_none()
+                    && !self.advanced_busy
                     && self.palette_pending.is_none()
                     && self.passage_pending.is_none()
                     && !self.passage_busy =>
@@ -317,6 +387,7 @@ impl More {
             (MorePage::Settings, SettingsPage::Passages) => {
                 self.focus_control(index, window, cx);
                 if self.pending.is_some()
+                    || self.advanced_busy
                     || self.palette_pending.is_some()
                     || self.passage_pending.is_some()
                     || self.passage_busy
@@ -361,6 +432,41 @@ impl More {
                     cx.open_url(url);
                 }
             }
+            (MorePage::Settings, SettingsPage::Advanced) if self.advanced_enabled() => {
+                self.focus[index].focus(window);
+                match index {
+                    1 => {
+                        let style = self.advanced_draft.as_ref().unwrap().style;
+                        let mut draft = super::advanced::Draft::new(self.advanced_defaults);
+                        draft.style = style;
+                        self.advanced_draft = Some(draft);
+                        self.advanced_local_edits[..6].fill(true);
+                        self.advanced_busy = true;
+                        cx.emit(AdvancedRequested(Some(
+                            crate::advanced::AdvancedUpdate::Reset,
+                        )));
+                    }
+                    2 | 3 => {
+                        let style = if index == 2 {
+                            crate::advanced::PitchChartStyle::Curve
+                        } else {
+                            crate::advanced::PitchChartStyle::Dots
+                        };
+                        let draft = self.advanced_draft.as_mut().unwrap();
+                        if draft.style != style {
+                            draft.style = style;
+                            self.advanced_local_edits[6] = true;
+                            self.advanced_busy = true;
+                            cx.emit(AdvancedRequested(Some(
+                                crate::advanced::AdvancedUpdate::ChartStyle(style),
+                            )));
+                        }
+                    }
+                    10 if self.advanced_error.is_some() => cx.emit(AdvancedRequested(None)),
+                    _ => {}
+                }
+                cx.notify();
+            }
             _ => {}
         }
     }
@@ -372,6 +478,9 @@ impl More {
             (MorePage::Settings, SettingsPage::VoiceGoal) => 0..=2,
             (MorePage::Settings, SettingsPage::Theme) => 0..=6,
             (MorePage::Settings, SettingsPage::About) => 0..=6,
+            (MorePage::Settings, SettingsPage::Advanced) => {
+                0..=if self.advanced_error.is_some() { 10 } else { 9 }
+            }
             (MorePage::Settings, SettingsPage::Passages) => {
                 0..=if self.passage_source() == PassageSource::Official {
                     8
@@ -384,6 +493,18 @@ impl More {
     }
 
     fn reveal(&self, index: usize) {
+        if self.page == MorePage::Settings && self.settings == SettingsPage::Advanced {
+            // top alignment survives a footer height change before its new viewport is measured
+            self.scroll.scroll_to_top_of_item(match index {
+                0 => 0,
+                1 => 2,
+                2 | 3 => 4,
+                4..=7 => index + 2,
+                8 | 9 => index + 5,
+                _ => 16,
+            });
+            return;
+        }
         if self.page == MorePage::Settings
             && self.settings == SettingsPage::Passages
             && self.passage_source() == PassageSource::Custom
@@ -461,6 +582,31 @@ impl More {
             return;
         };
         match event.keystroke.key.as_str() {
+            "left" | "right" | "home" | "end"
+                if self.page == MorePage::Settings
+                    && self.settings == SettingsPage::Advanced
+                    && (4..=9).contains(&index)
+                    && !event.keystroke.modifiers.alt =>
+            {
+                if self.advanced_enabled() {
+                    let field = index - 4;
+                    let (min, max) = super::advanced::range(field, self.thread_cap);
+                    // integer rate drafts would round a fractional keyboard increment back to itself
+                    let step = if matches!(field, 4 | 5) {
+                        1.
+                    } else {
+                        (max - min) / 100.
+                    };
+                    let current = self.advanced_draft.as_ref().unwrap().values[field];
+                    let value = match event.keystroke.key.as_str() {
+                        "home" => min,
+                        "end" => max,
+                        "left" => current - step,
+                        _ => current + step,
+                    };
+                    self.advanced_value(field, value, cx);
+                }
+            }
             "escape" if !event.is_held && self.page != MorePage::Menu => self.back(window, cx),
             "left"
                 if event.keystroke.modifiers.alt
@@ -494,7 +640,7 @@ impl More {
         cx.notify();
     }
 
-    fn control(
+    pub(super) fn control(
         &self,
         card: Div,
         id: &'static str,
@@ -502,7 +648,15 @@ impl More {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<Div> {
-        card.id(id)
+        let disabled = self.advanced_busy
+            && self.page == MorePage::Settings
+            && matches!(
+                self.settings,
+                SettingsPage::VoiceGoal | SettingsPage::Theme | SettingsPage::Passages
+            )
+            && index != 0;
+        card.opacity(if disabled { 0.38 } else { 1. })
+            .id(id)
             .debug_selector(move || id.into())
             .track_focus(&self.focus[index])
             .cursor_pointer()
@@ -531,6 +685,14 @@ impl More {
 
 impl Render for More {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.activation_observer.is_none() {
+            self.activation_observer =
+                Some(cx.observe_window_activation(window, |this, window, cx| {
+                    if !window.is_window_active() {
+                        this.cancel_advanced_drag(cx);
+                    }
+                }));
+        }
         if self.bounds_observer.is_none() {
             self.bounds_observer = Some(cx.observe_window_bounds(window, |this, window, cx| {
                 if this.page == MorePage::Settings && this.settings == SettingsPage::About {
@@ -545,7 +707,12 @@ impl Render for More {
                     }
                     cx.notify();
                 }
-                if this.page == MorePage::Settings && this.settings == SettingsPage::Passages {
+                if this.page == MorePage::Settings
+                    && matches!(
+                        this.settings,
+                        SettingsPage::Passages | SettingsPage::Advanced
+                    )
+                {
                     this.reveal_focused_control(window, cx);
                 }
             }));
@@ -618,6 +785,9 @@ impl Render for More {
             }))
             .child(heading);
         match (self.page, self.settings) {
+            (MorePage::Settings, SettingsPage::Advanced) => {
+                body = body.children(self.advanced_content(&scheme, window, cx));
+            }
             (MorePage::Menu, _) => {
                 body = body.child(spacer(18.));
                 for (index, id, role, alpha) in [
@@ -886,6 +1056,52 @@ pub(crate) mod tests {
     use super::*;
     use gpui::{KeyDownEvent, Keystroke, TestAppContext, size};
     use std::{cell::RefCell, rc::Rc};
+
+    pub(crate) fn open_advanced(more: &mut More, window: &mut Window, cx: &mut Context<More>) {
+        more.route(MorePage::Settings, SettingsPage::Advanced, 0, window, cx);
+    }
+
+    #[gpui::test]
+    fn advanced_raw_composition_lifetime_and_late_error_do_not_move_other_pages(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::advanced::{AdvancedSettings, AdvancedUpdate};
+        let (more, cx) =
+            cx.add_window_view(|_, cx| More::new(VoicePreference::Feminine, None, None, cx));
+        cx.simulate_resize(size(px(320.), px(350.)));
+        let mut document = serde_json::json!({});
+        AdvancedUpdate::MaxF0(50.).apply(&mut document);
+        let confirmed = AdvancedSettings::from_document(&document, 8).unwrap();
+        cx.update(|window, cx| {
+            more.update(cx, |m, cx| {
+                m.route(MorePage::Settings, SettingsPage::Advanced, 5, window, cx);
+                m.advanced_value(1, 50., cx);
+                m.advanced_saved(confirmed, 8, false, None, cx);
+                assert_eq!(m.advanced_draft.as_ref().unwrap().values[1], 50.);
+                m.route(MorePage::Settings, SettingsPage::Theme, 2, window, cx);
+            })
+        });
+        cx.run_until_parked();
+        let focus = cx.update(|window, cx| window.focused(cx).unwrap());
+        let offset = more.read_with(cx, |m, _| m.scroll.offset());
+        cx.update(|_, cx| {
+            more.update(cx, |m, cx| {
+                m.advanced_saved(confirmed, 8, true, Some("save failed".into()), cx)
+            })
+        });
+        cx.run_until_parked();
+        assert!(cx.update(|window, _| focus.is_focused(window)));
+        assert_eq!(more.read_with(cx, |m, _| m.scroll.offset()), offset);
+        cx.update(|window, cx| {
+            more.update(cx, |m, cx| {
+                m.route(MorePage::Settings, SettingsPage::Advanced, 5, window, cx);
+                assert_eq!(m.advanced_draft.as_ref().unwrap().values[1], 50.);
+                m.route(MorePage::Menu, SettingsPage::Menu, 1, window, cx);
+                m.route(MorePage::Settings, SettingsPage::Advanced, 5, window, cx);
+                assert_eq!(m.advanced_draft.as_ref().unwrap().values[1], 70.);
+            })
+        });
+    }
 
     #[gpui::test]
     fn custom_segment_forward_tab_reveals_entire_editor_without_resize(cx: &mut TestAppContext) {
