@@ -3,6 +3,7 @@ use gpui::{
     IntoElement, LayoutId, LineLayout, Pixels, ShapedLine, TextStyle, Window, point, px, size,
 };
 use std::{cell::RefCell, rc::Rc, sync::Arc};
+use unicode_segmentation::UnicodeSegmentation;
 
 fn line(
     text: &str,
@@ -18,13 +19,20 @@ fn line(
         None,
     );
     let mut runs = line.runs.clone();
-    // these source english strings are ascii so glyph byte indices are character offsets
+    let clusters: Vec<_> = text
+        .grapheme_indices(true)
+        .map(|(index, _)| index)
+        .collect();
+    // shaping indices are byte offsets, tracking belongs to visible clusters
     for glyph in runs.iter_mut().flat_map(|run| &mut run.glyphs) {
-        glyph.position.x += px((glyph.index as f32 + 0.5) * spacing);
+        let cluster = clusters
+            .partition_point(|index| *index <= glyph.index)
+            .saturating_sub(1);
+        glyph.position.x += px((cluster as f32 + 0.5) * spacing);
     }
     *line = Arc::new(LineLayout {
         font_size: line.font_size,
-        width: line.width + px(text.len() as f32 * spacing),
+        width: line.width + px(clusters.len() as f32 * spacing),
         ascent: line.ascent,
         descent: line.descent,
         runs,
@@ -47,12 +55,14 @@ fn wrap(
         let mut end = text.len();
         if let Some(width) = width {
             let mut last_space = None;
-            for offset in 1..=text.len() - start {
-                if text.as_bytes()[start + offset - 1] == b' ' {
-                    last_space = Some(start + offset - 1);
+            let mut previous_end = start;
+            for (offset, cluster) in text[start..].grapheme_indices(true) {
+                let candidate_end = start + offset + cluster.len();
+                if cluster == " " {
+                    last_space = Some(start + offset);
                 }
                 if line(
-                    &text[start..start + offset],
+                    &text[start..candidate_end],
                     spacing,
                     style,
                     font_size,
@@ -61,11 +71,16 @@ fn wrap(
                 .width
                     > width
                 {
-                    end = last_space
-                        .filter(|space| *space > start)
-                        .unwrap_or(start + offset.saturating_sub(1).max(1));
+                    end = last_space.filter(|space| *space > start).unwrap_or(
+                        if previous_end > start {
+                            previous_end
+                        } else {
+                            candidate_end
+                        },
+                    );
                     break;
                 }
+                previous_end = candidate_end;
             }
         }
         lines.push(line(&text[start..end], spacing, style, font_size, window));
@@ -173,6 +188,20 @@ impl<T: AsRef<str> + Clone + 'static> Element for OnboardingText<T> {
 mod tests {
     use super::*;
     use gpui::{TestAppContext, TextStyle};
+
+    #[gpui::test]
+    fn unicode_titles_wrap_at_grapheme_boundaries_even_at_zero_width(cx: &mut TestAppContext) {
+        use unicode_segmentation::UnicodeSegmentation;
+        let cx = cx.add_empty_window();
+        cx.update(|window, _| {
+            let style = TextStyle::default();
+            for title in ["Natural Voice: “Cis Male Voice”", "e\u{301}👩‍💻中文"] {
+                let expected: Vec<_> = title.graphemes(true).filter(|text| *text != " ").collect();
+                let lines = wrap(title, 0.1, &style, px(16.), Some(px(0.)), window);
+                assert_eq!(lines.len(), expected.len());
+            }
+        });
+    }
 
     #[gpui::test]
     fn tracking_keeps_glyphs_and_wraps_with_source_spacing(cx: &mut TestAppContext) {

@@ -17,8 +17,11 @@ use gpui::{
 use std::{path::PathBuf, time::Duration};
 
 pub(super) struct Analysis {
+    pub(super) detail: Option<super::result_details::DetailPage>,
+    pub(super) detail_focus: [FocusHandle; 12],
+    pub(super) detail_scroll: gpui::ScrollHandle,
     session: Option<Session>,
-    state: Option<SessionState>,
+    pub(super) state: Option<SessionState>,
     poll: Option<Task<()>>,
     focus: FocusHandle,
     pub palette: Palette,
@@ -30,6 +33,9 @@ pub(super) struct Analysis {
 impl Analysis {
     pub fn new(cx: &mut Context<Self>) -> Self {
         Self {
+            detail: None,
+            detail_focus: std::array::from_fn(|_| cx.focus_handle()),
+            detail_scroll: gpui::ScrollHandle::new(),
             session: None,
             state: None,
             poll: None,
@@ -65,6 +71,7 @@ impl Analysis {
                 return;
             }
         };
+        self.detail = None;
         let Some(models) = std::env::var_os("PITCHEE_MODELS_DIR").filter(|p| !p.is_empty()) else {
             self.state = Some(SessionState::Error("PITCHEE_MODELS_DIR is not set".into()));
             cx.notify();
@@ -134,6 +141,9 @@ impl Render for Analysis {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let scheme = ThemeScheme::new(self.palette, appearance_mode(window.appearance()));
         let color = |role| rgba(scheme.color(role).to_rgba());
+        if self.detail.is_some() {
+            return self.detail_view(&scheme, window, cx).into_any_element();
+        }
         let mut content = div()
             .id("analysis-screen")
             .size_full()
@@ -158,24 +168,7 @@ impl Render for Analysis {
                     .items_center()
                     .gap(px(12.))
                     .child(score_chart(result, window))
-                    .child(
-                        div()
-                            .w_full()
-                            .rounded(px(24.))
-                            .bg(color(ThemeRole::SurfaceContainer))
-                            .p(px(20.))
-                            .flex()
-                            .flex_col()
-                            .gap(px(12.))
-                            .child(format!("Timbre score S     {:.1}", result.vfp))
-                            .child(format!("Naturalness N     {:.1}", result.naturalness))
-                            .child(format!(
-                                "Mean pitch F0     {}",
-                                result
-                                    .mean_hz
-                                    .map_or_else(|| "—".into(), |hz| format!("{hz:.1} Hz"))
-                            )),
-                    ),
+                    .child(self.result_content(result, &scheme, window, cx)),
             );
         }
         let active = matches!(self.state, Some(SessionState::Recording { .. }));
@@ -303,19 +296,21 @@ impl Render for Analysis {
             );
         }
         let passage = self.passages.active(None);
-        content.child(
-            div()
-                .flex_none()
-                .text_color(color(ThemeRole::OnSurfaceVariant))
-                .text_size(px(14.))
-                .line_height(px(20.))
-                .child(
-                    div()
-                        .font_weight(FontWeight::BOLD)
-                        .child(passage.title.to_owned()),
-                )
-                .child(passage.text.to_owned()),
-        )
+        content
+            .child(
+                div()
+                    .flex_none()
+                    .text_color(color(ThemeRole::OnSurfaceVariant))
+                    .text_size(px(14.))
+                    .line_height(px(20.))
+                    .child(
+                        div()
+                            .font_weight(FontWeight::BOLD)
+                            .child(passage.title.to_owned()),
+                    )
+                    .child(passage.text.to_owned()),
+            )
+            .into_any_element()
     }
 }
 
@@ -425,6 +420,28 @@ mod tests {
                 .unwrap(),
             ));
             cx.notify();
+        });
+        view.update_in(cx, |view, window, cx| {
+            view.open_detail(
+                Some(super::super::result_details::DetailPage::Rules),
+                window,
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        view.update_in(cx, |view, window, cx| {
+            view.open_detail(
+                Some(super::super::result_details::DetailPage::Article(
+                    crate::knowledge::ArticleKey::LowPitchNatural,
+                )),
+                window,
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        view.update_in(cx, |view, window, cx| {
+            view.open_detail(None, window, cx);
+            assert!(view.session.is_none());
         });
         cx.run_until_parked();
         view.update(cx, |view, cx| {

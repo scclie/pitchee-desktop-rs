@@ -3,6 +3,8 @@ pub mod assets;
 pub mod audio;
 pub mod core;
 pub mod design;
+pub mod insight;
+pub mod knowledge;
 pub mod navigation;
 pub mod passages;
 pub mod preferences;

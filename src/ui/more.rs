@@ -34,6 +34,7 @@ const MENU_ITEMS: [(&str, Icon, MorePage); 5] = [
 ];
 
 pub struct More {
+    article: Option<crate::knowledge::ArticleKey>,
     page: MorePage,
     settings: SettingsPage,
     goal: VoicePreference,
@@ -80,6 +81,7 @@ impl More {
         cx: &mut Context<Self>,
     ) -> Self {
         Self {
+            article: None,
             page: MorePage::Menu,
             settings: SettingsPage::Menu,
             goal,
@@ -300,6 +302,19 @@ impl More {
     }
 
     fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.page == MorePage::KnowledgeBase
+            && let Some(article) = self.article.take()
+        {
+            self.scroll = ScrollHandle::new();
+            let index = crate::knowledge::ARTICLES
+                .iter()
+                .position(|key| *key == article)
+                .unwrap_or(0)
+                + 1;
+            self.focus[index].focus(window);
+            cx.notify();
+            return;
+        }
         if self.page == MorePage::Settings && self.settings != SettingsPage::Menu {
             let from_about = self.settings == SettingsPage::About;
             let focus = SettingsPage::CHILDREN
@@ -338,6 +353,16 @@ impl More {
             return;
         }
         match (self.page, self.settings) {
+            (MorePage::KnowledgeBase, _) => {
+                self.article = if let Some(article) = self.article {
+                    article.related().get(index - 1).map(|(_, key)| *key)
+                } else {
+                    crate::knowledge::ARTICLES.get(index - 1).copied()
+                };
+                self.scroll = ScrollHandle::new();
+                self.focus[0].focus(window);
+                cx.notify();
+            }
             (MorePage::Menu, _) => {
                 let page = MENU_ITEMS[index - 1].2;
                 self.route(page, SettingsPage::Menu, 0, window, cx);
@@ -473,6 +498,7 @@ impl More {
 
     fn controls(&self) -> std::ops::RangeInclusive<usize> {
         match (self.page, self.settings) {
+            (MorePage::KnowledgeBase, _) => 0..=self.article.map_or(10, |key| key.related().len()),
             (MorePage::Menu, _) => 1..=5,
             (MorePage::Settings, SettingsPage::Menu) => 0..=7,
             (MorePage::Settings, SettingsPage::VoiceGoal) => 0..=2,
@@ -516,6 +542,11 @@ impl More {
         }
         let item = match (self.page, self.settings, index) {
             (_, _, 0) => 0,
+            (MorePage::KnowledgeBase, _, index) => self
+                .article
+                .map_or(index + 2 + usize::from(index >= 8), |key| {
+                    1 + super::knowledge::paragraphs(key).len() + index
+                }),
             (MorePage::Settings, SettingsPage::Passages, 1 | 2) => 4,
             (MorePage::Settings, SettingsPage::Passages, index) => {
                 if self.passage_source() == PassageSource::Official {
@@ -724,7 +755,7 @@ impl Render for More {
             MorePage::Spectrum => "Spectrum",
             MorePage::Piano => "Piano Keys",
             MorePage::VoiceHealth => "Voice Health",
-            MorePage::KnowledgeBase => "Voice Library",
+            MorePage::KnowledgeBase => self.article.map_or("Voice Library", |key| key.title()),
             MorePage::Settings => self.settings.title(),
         };
         let mut heading = div().flex().items_center().gap(px(12.)).flex_none();
@@ -1031,6 +1062,27 @@ impl Render for More {
                     );
                 }
             }
+            (MorePage::KnowledgeBase, _) => {
+                body = body
+                    .child(spacer(18.))
+                    .children(if let Some(key) = self.article {
+                        super::knowledge::article(key, &scheme, |card, index, target| {
+                            self.control(card, target.path(), index + 1, window, cx)
+                                .into_any_element()
+                        })
+                    } else {
+                        super::knowledge::catalog(&scheme, |card, index| {
+                            self.control(
+                                card,
+                                crate::knowledge::ARTICLES[index].path(),
+                                index + 1,
+                                window,
+                                cx,
+                            )
+                            .into_any_element()
+                        })
+                    });
+            }
             (MorePage::Settings, SettingsPage::About) => {
                 body = body.children(about::content(&scheme, |card, id, index| {
                     self.control(card, id, index, window, cx).into_any_element()
@@ -1056,6 +1108,32 @@ pub(crate) mod tests {
     use super::*;
     use gpui::{KeyDownEvent, Keystroke, TestAppContext, size};
     use std::{cell::RefCell, rc::Rc};
+
+    #[gpui::test]
+    fn voice_library_opens_original_articles_related_reading_and_returns_to_catalog(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::knowledge::ArticleKey;
+        let (more, cx) =
+            cx.add_window_view(|_, cx| More::new(VoicePreference::Feminine, None, None, cx));
+        more.update_in(cx, |more, window, cx| {
+            more.route(MorePage::KnowledgeBase, SettingsPage::Menu, 0, window, cx);
+            assert_eq!(more.controls(), 0..=10);
+            more.activate(5, window, cx);
+            assert_eq!(more.article, Some(ArticleKey::LowPitchNatural));
+            assert_eq!(more.controls(), 0..=1);
+        });
+        cx.run_until_parked();
+        more.update_in(cx, |more, window, cx| {
+            more.activate(1, window, cx);
+            assert_eq!(more.article, Some(ArticleKey::PitchGuide));
+            more.back(window, cx);
+            assert_eq!(more.article, None);
+            assert_eq!(more.page, MorePage::KnowledgeBase);
+            more.back(window, cx);
+            assert_eq!(more.page, MorePage::Menu);
+        });
+    }
 
     pub(crate) fn open_advanced(more: &mut More, window: &mut Window, cx: &mut Context<More>) {
         more.route(MorePage::Settings, SettingsPage::Advanced, 0, window, cx);

@@ -9,7 +9,26 @@ pub struct AnalysisResult {
     pub vfp: f64,
     pub naturalness: f64,
     pub composite: f64,
+    pub details: CompositeDetails,
     pub windows: Vec<PitchWindow>,
+    pub timbre_windows: Vec<ScoreWindow>,
+    pub naturalness_windows: Vec<ScoreWindow>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct CompositeDetails {
+    pub base_score: f64,
+    pub cap: Option<f64>,
+    pub rule: String,
+    pub limited: bool,
+    pub boosted: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ScoreWindow {
+    pub start_seconds: f64,
+    pub end_seconds: f64,
+    pub score: f64,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -71,6 +90,35 @@ fn score(root: &Value, pointer: &'static str) -> Result<f64, ResultError> {
     Ok(n)
 }
 
+fn score_windows(
+    root: &Value,
+    pointer: &'static str,
+    field: &'static str,
+) -> Result<Vec<ScoreWindow>, ResultError> {
+    let rows = root
+        .pointer(pointer)
+        .and_then(Value::as_array)
+        .ok_or(ResultError::InvalidField(pointer))?;
+    let mut previous_start = 0.;
+    rows.iter()
+        .map(|row| {
+            let start = number(row.get("start_seconds"), pointer)?;
+            let end = number(row.get("end_seconds"), pointer)?;
+            let value = number(row.get(field), pointer)?;
+            // model windows may overlap, but their native timeline must remain ordered
+            if start < previous_start || end < start || !(0.0..=100.0).contains(&value) {
+                return Err(ResultError::InvalidField(pointer));
+            }
+            previous_start = start;
+            Ok(ScoreWindow {
+                start_seconds: start,
+                end_seconds: end,
+                score: value,
+            })
+        })
+        .collect()
+}
+
 impl AnalysisResult {
     pub fn parse(json: &str) -> Result<Self, ResultError> {
         let root: Value = serde_json::from_str(json).map_err(ResultError::Json)?;
@@ -112,7 +160,30 @@ impl AnalysisResult {
             vfp: score(&root, "/vfp/vfp_standard_score")?,
             naturalness: score(&root, "/naturalness/score")?,
             composite: score(&root, "/composite/final_score")?,
+            details: CompositeDetails {
+                base_score: score(&root, "/composite/base_score")?,
+                cap: if root.pointer("/composite/cap") == Some(&Value::Null) {
+                    None
+                } else {
+                    Some(score(&root, "/composite/cap")?)
+                },
+                rule: root
+                    .pointer("/composite/rule")
+                    .and_then(Value::as_str)
+                    .ok_or(ResultError::InvalidField("composite.rule"))?
+                    .to_owned(),
+                limited: root
+                    .pointer("/composite/limited")
+                    .and_then(Value::as_bool)
+                    .ok_or(ResultError::InvalidField("composite.limited"))?,
+                boosted: root
+                    .pointer("/composite/boosted")
+                    .and_then(Value::as_bool)
+                    .ok_or(ResultError::InvalidField("composite.boosted"))?,
+            },
             windows,
+            timbre_windows: score_windows(&root, "/vfp/windows", "vfp_standard_score")?,
+            naturalness_windows: score_windows(&root, "/naturalness/windows", "score")?,
         })
     }
 }

@@ -7,6 +7,7 @@ the icons and logo come from [Pitchee-Android at revision 28d5bc57c3461da79d778c
 `assets/images/author_lvy_zhan.jpg` and `author_ryo_feng.jpg` are the original Android author portraits, unchanged
 `assets/port-assets.json` separately records scclie's authorized public GitHub avatar and its hash, with no permissive license asserted
 `assets/android-assets.json` records the source paths, pinned URLs and file identities
+`assets/knowledge` contains the ten original English Voice Library articles, unchanged from the same revision
 
 ## importing
 
