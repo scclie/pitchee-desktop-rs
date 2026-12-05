@@ -7,6 +7,7 @@ pub mod insight;
 pub mod knowledge;
 pub mod navigation;
 pub mod passages;
+pub mod playback;
 pub mod preferences;
 pub mod recording;
 pub mod result;

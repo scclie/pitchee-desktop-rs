@@ -89,6 +89,9 @@ impl Analysis {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if page.is_some() {
+            self.stop_playback();
+        }
         self.detail = page;
         self.detail_scroll = ScrollHandle::new();
         self.detail_focus[0].focus(window);

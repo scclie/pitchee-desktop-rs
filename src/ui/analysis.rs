@@ -17,6 +17,13 @@ use gpui::{
 use std::{path::PathBuf, time::Duration};
 
 pub(super) struct Analysis {
+    activation: Option<gpui::Subscription>,
+    pub(super) player: Option<crate::playback::Playback>,
+    pub(super) player_poll: Option<Task<()>>,
+    pub(super) player_expanded: bool,
+    pub(super) player_focus: [FocusHandle; 3],
+    pub(super) seek_bounds: gpui::Bounds<gpui::Pixels>,
+    pub(super) seeking: Option<bool>,
     pub(super) detail: Option<super::result_details::DetailPage>,
     pub(super) detail_focus: [FocusHandle; 12],
     pub(super) detail_scroll: gpui::ScrollHandle,
@@ -33,6 +40,13 @@ pub(super) struct Analysis {
 impl Analysis {
     pub fn new(cx: &mut Context<Self>) -> Self {
         Self {
+            activation: None,
+            player: None,
+            player_poll: None,
+            player_expanded: false,
+            player_focus: std::array::from_fn(|_| cx.focus_handle()),
+            seek_bounds: Default::default(),
+            seeking: None,
             detail: None,
             detail_focus: std::array::from_fn(|_| cx.focus_handle()),
             detail_scroll: gpui::ScrollHandle::new(),
@@ -48,6 +62,7 @@ impl Analysis {
     }
 
     pub fn cancel(&mut self, cx: &mut Context<Self>) {
+        self.stop_playback();
         if let Some(session) = &self.session {
             session.cancel();
         }
@@ -77,36 +92,81 @@ impl Analysis {
             cx.notify();
             return;
         };
+        self.stop_playback();
         match Session::start(
             PathBuf::from(models),
             options,
             ScoreProfile::from(self.goal),
         ) {
             Ok(session) => {
+                self.player = None;
+                self.player_expanded = false;
                 self.session = Some(session);
                 self.state = Some(SessionState::Starting);
-                self.poll = Some(cx.spawn_in(window, async move |view, cx| {
-                    loop {
-                        cx.background_executor()
-                            .timer(Duration::from_millis(50))
-                            .await;
-                        let done = view
-                            .update_in(cx, |view, _, cx| {
-                                let Some(session) = &view.session else {
-                                    return true;
-                                };
-                                let state = session.state();
-                                let done = state.is_finished();
-                                view.state = Some(state);
-                                cx.notify();
-                                done
-                            })
-                            .unwrap_or(true);
-                        if done {
-                            break;
+                self.watch_session(window, cx);
+            }
+            Err(error) => self.state = Some(SessionState::Error(error.to_string())),
+        }
+        cx.notify();
+    }
+
+    pub(super) fn watch_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.poll = Some(cx.spawn_in(window, async move |view, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(50))
+                    .await;
+                let done = view
+                    .update_in(cx, |view, _, cx| {
+                        let Some(session) = &view.session else {
+                            return true;
+                        };
+                        let state = session.state();
+                        let done = state.is_finished();
+                        if done && view.player.is_none() {
+                            view.player = session
+                                .audio()
+                                .and_then(|audio| crate::playback::Playback::new(audio).ok());
                         }
-                    }
-                }));
+                        view.state = Some(state);
+                        cx.notify();
+                        done
+                    })
+                    .unwrap_or(true);
+                if done {
+                    break;
+                }
+            }
+        }));
+    }
+
+    pub(super) fn retry_analysis(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(session) = self.session.as_ref().filter(|s| s.state().is_finished()) else {
+            return;
+        };
+        let Some(audio) = session.audio() else {
+            return;
+        };
+        let Some(models) = std::env::var_os("PITCHEE_MODELS_DIR").filter(|p| !p.is_empty()) else {
+            self.state = Some(SessionState::Error("PITCHEE_MODELS_DIR is not set".into()));
+            cx.notify();
+            return;
+        };
+        let options = match self.advanced.core.analyzer_options() {
+            Ok(options) => options,
+            Err(error) => {
+                self.state = Some(SessionState::Error(error.to_string()));
+                cx.notify();
+                return;
+            }
+        };
+        self.stop_playback();
+        match Session::retry(models.into(), options, self.goal.into(), audio) {
+            Ok(session) => {
+                self.session = Some(session);
+                self.state = Some(SessionState::Starting);
+                self.detail = None;
+                self.watch_session(window, cx);
             }
             Err(error) => self.state = Some(SessionState::Error(error.to_string())),
         }
@@ -139,6 +199,14 @@ fn progress_label(stage: ProgressStage) -> &'static str {
 
 impl Render for Analysis {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.activation.is_none() {
+            self.activation = Some(cx.observe_window_activation(window, |view, window, cx| {
+                if !window.is_window_active() && view.seeking.is_some() {
+                    view.stop_playback();
+                    cx.notify();
+                }
+            }));
+        }
         let scheme = ThemeScheme::new(self.palette, appearance_mode(window.appearance()));
         let color = |role| rgba(scheme.color(role).to_rgba());
         if self.detail.is_some() {
@@ -168,6 +236,9 @@ impl Render for Analysis {
                     .items_center()
                     .gap(px(12.))
                     .child(score_chart(result, window))
+                    .when(self.player.is_some(), |content| {
+                        content.child(self.player_content(&scheme, window, cx))
+                    })
                     .child(self.result_content(result, &scheme, window, cx)),
             );
         }
@@ -294,6 +365,9 @@ impl Render for Analysis {
                     .text_color(color(ThemeRole::Error))
                     .child(error.clone()),
             );
+            if self.player.is_some() {
+                content = content.child(self.player_content(&scheme, window, cx));
+            }
         }
         let passage = self.passages.active(None);
         content
@@ -419,6 +493,15 @@ mod tests {
                 ))
                 .unwrap(),
             ));
+            view.player = Some(
+                crate::playback::Playback::new(std::sync::Arc::new(crate::recording::Recording {
+                    samples: vec![0.; 100],
+                    sample_rate: 100,
+                    channels: 1,
+                }))
+                .unwrap(),
+            );
+            view.player_expanded = true;
             cx.notify();
         });
         view.update_in(cx, |view, window, cx| {
@@ -448,6 +531,9 @@ mod tests {
             assert!(view.session.is_none());
             view.cancel(cx);
             assert!(matches!(view.state, Some(SessionState::Complete(_))));
+            let status = view.player.as_ref().unwrap().status();
+            assert!(!status.opened);
+            assert!(!status.playing);
         });
     }
 }

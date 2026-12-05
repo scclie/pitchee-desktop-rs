@@ -8,6 +8,7 @@ pub mod onboarding;
 mod onboarding_text;
 mod passages;
 pub mod pitch;
+mod player;
 mod result_details;
 mod settings;
 pub mod shell;

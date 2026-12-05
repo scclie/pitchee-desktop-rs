@@ -39,6 +39,7 @@ pub struct Session {
 
 struct Shared {
     state: Mutex<SessionState>,
+    audio: Mutex<Option<Arc<Recording>>>,
     command: AtomicU8,
 }
 
@@ -66,6 +67,35 @@ impl Session {
         )
     }
 
+    /// retries an accepted recording without opening input or rerunning the speech gate
+    pub fn retry(
+        models: PathBuf,
+        options: AnalyzerOptions,
+        profile: ScoreProfile,
+        audio: Arc<Recording>,
+    ) -> std::io::Result<Self> {
+        Self::job(
+            move || Analyzer::new_with_options(&models, options).map_err(|e| e.to_string()),
+            Some(audio),
+            move |shared, analyzer| {
+                let audio = shared
+                    .audio
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone()
+                    .ok_or("recording is unavailable")?;
+                shared.set(SessionState::Analyzing(None));
+                analyzer
+                    .analyze(&audio, profile, &mut |event| {
+                        if !shared.cancelled() {
+                            shared.set(SessionState::Analyzing(Some(event)));
+                        }
+                    })
+                    .map(Some)
+            },
+        )
+    }
+
     fn spawn<A, C, F, G>(analyzer: F, capture: G, profile: ScoreProfile) -> std::io::Result<Self>
     where
         A: Inference + 'static,
@@ -73,8 +103,21 @@ impl Session {
         F: FnOnce() -> Result<A, String> + Send + 'static,
         G: FnOnce() -> Result<C, AudioError> + Send + 'static,
     {
+        Self::job(analyzer, None, move |shared, analyzer| {
+            let capture = capture().map_err(|e| e.to_string())?;
+            run(shared, analyzer, capture, profile)
+        })
+    }
+
+    fn job<A, F, J>(analyzer: F, audio: Option<Arc<Recording>>, job: J) -> std::io::Result<Self>
+    where
+        A: Inference + 'static,
+        F: FnOnce() -> Result<A, String> + Send + 'static,
+        J: FnOnce(&Shared, &mut A) -> Result<Option<AnalysisResult>, String> + Send + 'static,
+    {
         let shared = Arc::new(Shared {
             state: Mutex::new(SessionState::Starting),
+            audio: Mutex::new(audio),
             command: AtomicU8::new(0),
         });
         let worker = Arc::clone(&shared);
@@ -87,10 +130,14 @@ impl Session {
                     if worker.cancelled() {
                         return Ok(None);
                     }
-                    let capture = capture().map_err(|e| e.to_string())?;
-                    run(&worker, &mut analyzer, capture, profile)
+                    job(&worker, &mut analyzer)
                 }));
                 worker.set(if worker.cancelled() {
+                    worker
+                        .audio
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .take();
                     SessionState::Cancelled
                 } else {
                     match result {
@@ -109,6 +156,14 @@ impl Session {
     pub fn state(&self) -> SessionState {
         self.shared
             .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    pub fn audio(&self) -> Option<Arc<Recording>> {
+        self.shared
+            .audio
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
@@ -274,6 +329,8 @@ fn run(
         return Ok(None);
     }
     shared.set(SessionState::Analyzing(None));
+    let recording = Arc::new(recording);
+    *shared.audio.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::clone(&recording));
     analyzer
         .analyze(&recording, profile, &mut |event| {
             if !shared.cancelled() {
@@ -308,6 +365,7 @@ mod tests {
     }
 
     struct FakeAnalyzer {
+        fail: bool,
         responses: VecDeque<Result<Vec<VadInterval>, String>>,
         analyzed: bool,
         owner: Rc<thread::ThreadId>,
@@ -326,6 +384,9 @@ mod tests {
             assert_eq!(*self.owner, thread::current().id());
             assert_eq!(profile, ScoreProfile::Masculinization);
             self.analyzed = true;
+            if self.fail {
+                return Err("inference failed".into());
+            }
             AnalysisResult::parse(include_str!(
                 "../tests/fixtures/native-masculinization.json"
             ))
@@ -343,11 +404,13 @@ mod tests {
     fn shared() -> Shared {
         Shared {
             state: Mutex::new(SessionState::Starting),
+            audio: Mutex::new(None),
             command: AtomicU8::new(0),
         }
     }
     fn analyzer(responses: Vec<Result<Vec<VadInterval>, String>>) -> FakeAnalyzer {
         FakeAnalyzer {
+            fail: false,
             responses: responses.into(),
             analyzed: false,
             owner: Rc::new(thread::current().id()),
@@ -438,6 +501,57 @@ mod tests {
             .is_none()
         );
         assert!(!native.analyzed);
+    }
+
+    #[test]
+    fn eligible_audio_is_retained_and_can_be_reanalyzed_without_input() {
+        let state = shared();
+        let windows = (0..5)
+            .map(|second| CaptureWindow {
+                start_frame: second * 100,
+                recording: recording(1),
+            })
+            .collect();
+        let mut native = analyzer(vec![
+            Ok(vec![VadInterval {
+                start_seconds: 0.,
+                end_seconds: 1.
+            }]);
+            5
+        ]);
+        native.fail = true;
+        let result = run(
+            &state,
+            &mut native,
+            FakeInput {
+                recording: recording(6),
+                windows,
+            },
+            ScoreProfile::Masculinization,
+        );
+        assert!(result.is_err());
+        let audio = state.audio.lock().unwrap().clone().unwrap();
+        assert_eq!(audio.samples.len(), 600);
+        let expected = Arc::clone(&audio);
+        let retry = Session::job(
+            || Ok(analyzer(vec![])),
+            Some(audio),
+            move |shared, native| {
+                let audio = shared.audio.lock().unwrap().clone().unwrap();
+                assert!(Arc::ptr_eq(&audio, &expected));
+                native
+                    .analyze(&audio, ScoreProfile::Masculinization, &mut |_| {})
+                    .map(Some)
+            },
+        )
+        .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !retry.state().is_finished() {
+            assert!(std::time::Instant::now() < deadline);
+            thread::yield_now();
+        }
+        assert!(matches!(retry.state(), SessionState::Complete(_)));
+        assert_eq!(retry.audio().unwrap().samples.len(), 600);
     }
 
     #[test]
