@@ -4,6 +4,7 @@ use std::{error::Error, fmt};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct AnalysisResult {
+    pub raw_json: String,
     pub score_profile: String,
     pub mean_hz: Option<f64>,
     pub vfp: f64,
@@ -155,6 +156,7 @@ impl AnalysisResult {
             previous_end = end_seconds;
         }
         Ok(Self {
+            raw_json: json.to_owned(),
             score_profile,
             mean_hz,
             vfp: score(&root, "/vfp/vfp_standard_score")?,

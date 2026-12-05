@@ -1,0 +1,409 @@
+use super::analysis::Analysis;
+use crate::{
+    assets::Icon,
+    design::{
+        palette::Palette,
+        theme::{ThemeRole, ThemeScheme},
+    },
+    history::{HistoryEntry, HistoryStore, format_timestamp},
+    navigation::appearance_mode,
+};
+use gpui::{
+    Context, Entity, FocusHandle, FontWeight, KeyDownEvent, Render, Task, Window, div, prelude::*,
+    px, rgba, svg,
+};
+
+pub(super) struct History {
+    scroll: gpui::ScrollHandle,
+    pub store: Option<Result<HistoryStore, String>>,
+    pub palette: Palette,
+    pub advanced: crate::advanced::AdvancedSettings,
+    entries: Vec<HistoryEntry>,
+    focus: Vec<FocusHandle>,
+    loaded: bool,
+    loading: bool,
+    error: Option<String>,
+    warnings: Vec<String>,
+    detail: Option<Entity<Analysis>>,
+    generation: u64,
+    task: Option<Task<()>>,
+}
+
+impl History {
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        Self {
+            scroll: gpui::ScrollHandle::new(),
+            store: None,
+            palette: Palette::default(),
+            advanced: Default::default(),
+            entries: Vec::new(),
+            focus: vec![cx.focus_handle()],
+            loaded: false,
+            loading: false,
+            error: None,
+            warnings: Vec::new(),
+            detail: None,
+            generation: 0,
+            task: None,
+        }
+    }
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.loaded = false;
+        cx.notify();
+    }
+    pub fn stop(&mut self, cx: &mut Context<Self>) {
+        if let Some(detail) = &self.detail {
+            detail.update(cx, |view, cx| view.cancel(cx));
+        }
+    }
+    fn load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.loaded = true;
+        let Some(store) = self.store.clone() else {
+            return;
+        };
+        let store = match store {
+            Ok(store) => store,
+            Err(error) => {
+                self.error = Some(error);
+                return;
+            }
+        };
+        self.generation += 1;
+        let generation = self.generation;
+        self.loading = true;
+        let work = cx
+            .background_executor()
+            .spawn(async move { store.list().map_err(|e| e.to_string()) });
+        self.task = Some(cx.spawn_in(window, async move |view, cx| {
+            let result = work.await;
+            let _ = view.update_in(cx, |view, _, cx| {
+                if view.generation != generation {
+                    return;
+                }
+                view.loading = false;
+                match result {
+                    Ok(listing) => {
+                        view.entries = listing.entries.into_iter().take(100).collect();
+                        view.focus = (0..=view.entries.len())
+                            .map(|_| cx.focus_handle())
+                            .collect();
+                        view.warnings = listing.warnings;
+                        view.error = None;
+                    }
+                    Err(error) => view.error = Some(error),
+                }
+                cx.notify();
+            });
+        }));
+    }
+    fn open(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Ok(store)) = self.store.clone() else {
+            return;
+        };
+        let Some(entry) = self.entries.get(index).cloned() else {
+            return;
+        };
+        self.generation += 1;
+        let generation = self.generation;
+        self.loading = true;
+        self.error = None;
+        let work = cx
+            .background_executor()
+            .spawn(async move { store.load(&entry.id).map_err(|e| e.to_string()) });
+        self.task = Some(cx.spawn_in(window, async move |view, cx| {
+            let result = work.await;
+            let _ = view.update_in(cx, |view, window, cx| {
+                if view.generation != generation {
+                    return;
+                }
+                view.loading = false;
+                match result {
+                    Ok(saved) => {
+                        view.detail = Some(cx.new(|cx| {
+                            let mut analysis = Analysis::new(cx);
+                            analysis.read_only = true;
+                            analysis.palette = view.palette;
+                            analysis.advanced = view.advanced;
+                            analysis.state =
+                                Some(crate::session::SessionState::Complete(saved.result));
+                            analysis.player = saved
+                                .audio
+                                .and_then(|audio| crate::playback::Playback::new(audio).ok());
+                            analysis.audio_warning = saved.audio_error;
+                            analysis
+                        }));
+                        view.focus[0].focus(window);
+                    }
+                    Err(error) => view.error = Some(format!("Unable to open record: {error}")),
+                }
+                cx.notify();
+            });
+        }));
+    }
+    fn back(&mut self, cx: &mut Context<Self>) {
+        self.stop(cx);
+        self.detail = None;
+        self.generation += 1;
+        self.loading = false;
+        cx.notify();
+    }
+
+    fn reveal_focus(&self, window: &Window, cx: &mut Context<Self>) {
+        if self.detail.is_none()
+            && let Some(index) = self.focus.iter().position(|focus| focus.is_focused(window))
+        {
+            let before = 3
+                + usize::from(self.loading)
+                + usize::from(self.error.is_some())
+                + usize::from(!self.warnings.is_empty());
+            self.scroll
+                .scroll_to_item(if index == 0 { 0 } else { before + index - 1 });
+        }
+        cx.notify();
+    }
+}
+
+impl Render for History {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let scheme = ThemeScheme::new(self.palette, appearance_mode(window.appearance()));
+        let color = |role| rgba(scheme.color(role).to_rgba());
+        if let Some(detail) = &self.detail {
+            detail.update(cx, |detail, _| {
+                detail.palette = self.palette;
+                detail.advanced = self.advanced;
+            });
+            return div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .id("history-back")
+                        .track_focus(&self.focus[0])
+                        .flex_none()
+                        .p(px(12.))
+                        .cursor_pointer()
+                        .text_color(color(ThemeRole::Primary))
+                        .child("← Voice analysis history")
+                        .on_click(cx.listener(|view, _, window, cx| {
+                            view.focus[0].focus(window);
+                            view.back(cx);
+                        }))
+                        .on_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
+                            match event.keystroke.key.as_str() {
+                                "enter" | "space" | "escape" if !event.is_held => view.back(cx),
+                                "tab" => {
+                                    if event.keystroke.modifiers.shift {
+                                        window.focus_prev();
+                                    } else {
+                                        window.focus_next();
+                                    }
+                                }
+                                _ => return,
+                            }
+                            view.reveal_focus(window, cx);
+                            cx.stop_propagation();
+                        })),
+                )
+                .child(div().flex_1().min_h(px(0.)).child(detail.clone()))
+                .into_any_element();
+        }
+        if !self.loaded && !self.loading {
+            self.load(window, cx);
+        }
+        let mut body = div()
+            .id("history-list")
+            .size_full()
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll)
+            .px(px(20.))
+            .py(px(24.))
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .child(
+                div()
+                    .text_size(px(28.))
+                    .font_weight(FontWeight::BOLD)
+                    .child("Dashboard"),
+            )
+            .child(
+                div()
+                    .text_size(px(22.))
+                    .font_weight(FontWeight::BOLD)
+                    .child("Voice analysis history"),
+            )
+            .child(
+                div()
+                    .id("history-refresh")
+                    .track_focus(&self.focus[0])
+                    .cursor_pointer()
+                    .text_color(color(ThemeRole::Primary))
+                    .child("Refresh")
+                    .on_click(cx.listener(|view, _, _, cx| view.refresh(cx)))
+                    .on_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
+                        match event.keystroke.key.as_str() {
+                            "enter" | "space" if !event.is_held => view.refresh(cx),
+                            "tab" => {
+                                if event.keystroke.modifiers.shift {
+                                    window.focus_prev();
+                                } else {
+                                    window.focus_next();
+                                }
+                            }
+                            _ => return,
+                        }
+                        view.reveal_focus(window, cx);
+                        cx.stop_propagation();
+                    })),
+            );
+        if self.loading {
+            body = body.child("Opening saved analysis");
+        }
+        if let Some(error) = &self.error {
+            body = body.child(
+                div()
+                    .text_color(color(ThemeRole::Error))
+                    .child(error.clone()),
+            );
+        }
+        if !self.warnings.is_empty() {
+            body = body.child(div().text_color(color(ThemeRole::Error)).child(format!(
+                "Some saved records could not be read: {}",
+                self.warnings.join("; ")
+            )));
+        }
+        if self.entries.is_empty() && !self.loading {
+            body = body.child("No data yet");
+        }
+        for (index, entry) in self.entries.iter().enumerate() {
+            body = body.child(
+                div()
+                    .id(("history-entry", index))
+                    .track_focus(&self.focus[index + 1])
+                    .cursor_pointer()
+                    .flex_none()
+                    .rounded(px(16.))
+                    .bg(color(ThemeRole::SurfaceContainerLow))
+                    .px(px(14.))
+                    .py(px(13.))
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .when(self.focus[index + 1].is_focused(window), |view| {
+                        view.border_2().border_color(color(ThemeRole::Primary))
+                    })
+                    .child(
+                        div()
+                            .size(px(42.))
+                            .rounded(px(12.))
+                            .bg(color(ThemeRole::PrimaryContainer))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                svg()
+                                    .path(Icon::ModelAnalysis.path())
+                                    .size(px(22.))
+                                    .text_color(color(ThemeRole::OnPrimaryContainer)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .child(format_timestamp(entry.timestamp_ms))
+                            .child(format!(
+                                "{}:{:02}",
+                                entry.duration_seconds.round() as u64 / 60,
+                                entry.duration_seconds.round() as u64 % 60
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .child(
+                                div()
+                                    .text_size(px(22.))
+                                    .font_weight(FontWeight::BOLD)
+                                    .child(format!("{:.1}", entry.score)),
+                            )
+                            .child(if entry.profile == "masculinization" {
+                                "Masculinity"
+                            } else {
+                                "Femininity"
+                            }),
+                    )
+                    .on_click(cx.listener(move |view, event, window, cx| {
+                        if matches!(event, gpui::ClickEvent::Mouse(_)) {
+                            view.open(index, window, cx);
+                        }
+                    }))
+                    .on_key_down(cx.listener(move |view, event: &KeyDownEvent, window, cx| {
+                        match event.keystroke.key.as_str() {
+                            "enter" | "space" if !event.is_held => view.open(index, window, cx),
+                            "tab" => {
+                                if event.keystroke.modifiers.shift {
+                                    window.focus_prev();
+                                } else {
+                                    window.focus_next();
+                                }
+                            }
+                            _ => return,
+                        }
+                        view.reveal_focus(window, cx);
+                        cx.stop_propagation();
+                    })),
+            );
+        }
+        body.into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{fs, os::unix::fs::PermissionsExt};
+
+    #[gpui::test]
+    fn saved_record_opens_read_only_with_audio_but_without_device_access(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let directory = tempfile::Builder::new()
+            .prefix("pitchee-history-ui-")
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir_in("/tmp/opencode")
+            .unwrap();
+        let store = HistoryStore::new(directory.path().join("history"));
+        let result = crate::result::AnalysisResult::parse(include_str!(
+            "../../tests/fixtures/native-feminization.json"
+        ))
+        .unwrap();
+        let audio = crate::recording::Recording {
+            samples: vec![0.; 100],
+            sample_rate: 100,
+            channels: 1,
+        };
+        store.append(&result, &audio, 1000).unwrap();
+        let (view, cx) = cx.add_window_view(|_, cx| History::new(cx));
+        view.update(cx, |view, cx| {
+            view.store = Some(Ok(store));
+            view.refresh(cx);
+        });
+        cx.run_until_parked();
+        view.update_in(cx, |view, window, cx| {
+            assert_eq!(view.entries.len(), 1);
+            view.open(0, window, cx);
+        });
+        cx.run_until_parked();
+        view.update(cx, |view, cx| {
+            let detail = view.detail.as_ref().unwrap().read(cx);
+            assert!(detail.read_only);
+            assert!(detail.player.is_some());
+            assert!(!detail.player.as_ref().unwrap().status().opened);
+            view.back(cx);
+            assert!(view.detail.is_none());
+        });
+    }
+}

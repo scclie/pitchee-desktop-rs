@@ -2,6 +2,7 @@ mod about;
 mod advanced;
 mod analysis;
 pub mod app;
+mod history;
 mod knowledge;
 pub mod more;
 pub mod onboarding;

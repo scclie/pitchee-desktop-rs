@@ -22,6 +22,7 @@ pub enum SessionState {
     Recording { elapsed: f64, speech: f64 },
     Finalizing,
     Analyzing(Option<Progress>),
+    Saving,
     Complete(AnalysisResult),
     Error(String),
     Cancelled,
@@ -40,6 +41,7 @@ pub struct Session {
 struct Shared {
     state: Mutex<SessionState>,
     audio: Mutex<Option<Arc<Recording>>>,
+    saved: Mutex<Option<Result<String, String>>>,
     command: AtomicU8,
 }
 
@@ -67,6 +69,27 @@ impl Session {
         )
     }
 
+    pub fn start_with_history(
+        models: PathBuf,
+        options: AnalyzerOptions,
+        profile: ScoreProfile,
+        history: Option<crate::history::HistoryStore>,
+    ) -> std::io::Result<Self> {
+        Self::job_with_history(
+            move || Analyzer::new_with_options(&models, options).map_err(|e| e.to_string()),
+            None,
+            history,
+            move |shared, analyzer| {
+                run(
+                    shared,
+                    analyzer,
+                    Capture::start_assessment().map_err(|e| e.to_string())?,
+                    profile,
+                )
+            },
+        )
+    }
+
     /// retries an accepted recording without opening input or rerunning the speech gate
     pub fn retry(
         models: PathBuf,
@@ -74,9 +97,20 @@ impl Session {
         profile: ScoreProfile,
         audio: Arc<Recording>,
     ) -> std::io::Result<Self> {
-        Self::job(
+        Self::retry_with_history(models, options, profile, audio, None)
+    }
+
+    pub fn retry_with_history(
+        models: PathBuf,
+        options: AnalyzerOptions,
+        profile: ScoreProfile,
+        audio: Arc<Recording>,
+        history: Option<crate::history::HistoryStore>,
+    ) -> std::io::Result<Self> {
+        Self::job_with_history(
             move || Analyzer::new_with_options(&models, options).map_err(|e| e.to_string()),
             Some(audio),
+            history,
             move |shared, analyzer| {
                 let audio = shared
                     .audio
@@ -115,9 +149,24 @@ impl Session {
         F: FnOnce() -> Result<A, String> + Send + 'static,
         J: FnOnce(&Shared, &mut A) -> Result<Option<AnalysisResult>, String> + Send + 'static,
     {
+        Self::job_with_history(analyzer, audio, None, job)
+    }
+
+    fn job_with_history<A, F, J>(
+        analyzer: F,
+        audio: Option<Arc<Recording>>,
+        history: Option<crate::history::HistoryStore>,
+        job: J,
+    ) -> std::io::Result<Self>
+    where
+        A: Inference + 'static,
+        F: FnOnce() -> Result<A, String> + Send + 'static,
+        J: FnOnce(&Shared, &mut A) -> Result<Option<AnalysisResult>, String> + Send + 'static,
+    {
         let shared = Arc::new(Shared {
             state: Mutex::new(SessionState::Starting),
             audio: Mutex::new(audio),
+            saved: Mutex::new(None),
             command: AtomicU8::new(0),
         });
         let worker = Arc::clone(&shared);
@@ -130,7 +179,33 @@ impl Session {
                     if worker.cancelled() {
                         return Ok(None);
                     }
-                    job(&worker, &mut analyzer)
+                    let result = job(&worker, &mut analyzer)?;
+                    if let Some(result) = &result
+                        && let Some(history) = &history
+                        && !worker.cancelled()
+                    {
+                        worker.set(SessionState::Saving);
+                        let audio = worker
+                            .audio
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .clone();
+                        let saved = audio
+                            .ok_or_else(|| "recording is unavailable".to_owned())
+                            .and_then(|audio| {
+                                let millis = std::time::SystemTime::now()
+                                    .duration_since(std::time::UNIX_EPOCH)
+                                    .map_err(|e| e.to_string())?
+                                    .as_millis();
+                                let millis = u64::try_from(millis).map_err(|e| e.to_string())?;
+                                history
+                                    .append(result, &audio, millis)
+                                    .map(|entry| entry.id)
+                                    .map_err(|e| e.to_string())
+                            });
+                        *worker.saved.lock().unwrap_or_else(|e| e.into_inner()) = Some(saved);
+                    }
+                    Ok(result)
                 }));
                 worker.set(if worker.cancelled() {
                     worker
@@ -164,6 +239,14 @@ impl Session {
     pub fn audio(&self) -> Option<Arc<Recording>> {
         self.shared
             .audio
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    pub fn save_status(&self) -> Option<Result<String, String>> {
+        self.shared
+            .saved
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
@@ -405,6 +488,7 @@ mod tests {
         Shared {
             state: Mutex::new(SessionState::Starting),
             audio: Mutex::new(None),
+            saved: Mutex::new(None),
             command: AtomicU8::new(0),
         }
     }
@@ -644,5 +728,50 @@ mod tests {
             thread::yield_now();
         }
         assert!(matches!(session.state(), SessionState::Error(_)));
+    }
+
+    #[test]
+    fn history_save_success_and_failure_preserve_the_successful_analysis() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = tempfile::Builder::new()
+            .prefix("pitchee-session-history-")
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir_in("/tmp/opencode")
+            .unwrap();
+        let valid = crate::history::HistoryStore::new(directory.path().join("history"));
+        std::fs::write(directory.path().join("blocked"), b"untouched").unwrap();
+        for (store, succeeds) in [
+            (valid.clone(), true),
+            (
+                crate::history::HistoryStore::new(directory.path().join("blocked")),
+                false,
+            ),
+        ] {
+            let session = Session::job_with_history(
+                || Ok(analyzer(vec![])),
+                Some(Arc::new(recording(6))),
+                Some(store),
+                |shared, native| {
+                    let audio = shared.audio.lock().unwrap().clone().unwrap();
+                    native
+                        .analyze(&audio, ScoreProfile::Masculinization, &mut |_| {})
+                        .map(Some)
+                },
+            )
+            .unwrap();
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while !session.state().is_finished() {
+                assert!(std::time::Instant::now() < deadline);
+                thread::yield_now();
+            }
+            assert!(matches!(session.state(), SessionState::Complete(_)));
+            assert_eq!(session.save_status().unwrap().is_ok(), succeeds);
+            assert!(session.audio().is_some());
+        }
+        assert_eq!(valid.list().unwrap().entries.len(), 1);
+        assert_eq!(
+            std::fs::read(directory.path().join("blocked")).unwrap(),
+            b"untouched"
+        );
     }
 }

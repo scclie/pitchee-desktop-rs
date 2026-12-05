@@ -13,7 +13,7 @@ pub enum AppState {
     },
     Result {
         recording_path: PathBuf,
-        result: AnalysisResult,
+        result: Box<AnalysisResult>,
     },
     Error {
         message: String,
@@ -65,7 +65,7 @@ impl AppState {
         };
         *self = Self::Result {
             recording_path: recording_path.clone(),
-            result,
+            result: Box::new(result),
         };
         Ok(())
     }
@@ -116,7 +116,7 @@ mod tests {
             state,
             AppState::Result {
                 recording_path: "clip.wav".into(),
-                result: result()
+                result: Box::new(result())
             }
         );
         assert!(state.analyze().is_err());

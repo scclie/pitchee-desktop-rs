@@ -25,6 +25,7 @@ enum Page {
 }
 
 pub struct AppRoot {
+    history: Option<Result<crate::history::HistoryStore, String>>,
     page: Page,
     store: Option<ConfigStore>,
     selected_goal: Option<VoicePreference>,
@@ -43,7 +44,10 @@ pub struct AppRoot {
 
 impl AppRoot {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self::start(None, window, cx)
+        let mut root = Self::start(None, window, cx);
+        root.history =
+            Some(crate::history::HistoryStore::from_environment().map_err(|e| e.to_string()));
+        root
     }
 
     pub fn with_store(store: ConfigStore, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -54,6 +58,7 @@ impl AppRoot {
         let focus = cx.focus_handle().tab_index(-1).tab_stop(false);
         focus.focus(window);
         let mut root = Self {
+            history: None,
             page: Page::Loading,
             store,
             selected_goal: None,
@@ -155,6 +160,7 @@ impl AppRoot {
         self.saving = false;
         let shell = cx.new(|cx| {
             let mut shell = Shell::new(Destination::default(), window, cx);
+            shell.set_history(self.history.clone(), cx);
             shell.set_goal(preference, cx);
             shell.set_palette(self.palette, cx);
             shell.set_passages(self.passages.clone(), cx);

@@ -17,6 +17,9 @@ use gpui::{
 use std::{path::PathBuf, time::Duration};
 
 pub(super) struct Analysis {
+    pub(super) history: Option<Result<crate::history::HistoryStore, String>>,
+    pub(super) read_only: bool,
+    pub(super) audio_warning: Option<String>,
     activation: Option<gpui::Subscription>,
     pub(super) player: Option<crate::playback::Playback>,
     pub(super) player_poll: Option<Task<()>>,
@@ -40,6 +43,9 @@ pub(super) struct Analysis {
 impl Analysis {
     pub fn new(cx: &mut Context<Self>) -> Self {
         Self {
+            history: None,
+            read_only: false,
+            audio_warning: None,
             activation: None,
             player: None,
             player_poll: None,
@@ -93,10 +99,14 @@ impl Analysis {
             return;
         };
         self.stop_playback();
-        match Session::start(
+        match Session::start_with_history(
             PathBuf::from(models),
             options,
             ScoreProfile::from(self.goal),
+            self.history
+                .as_ref()
+                .and_then(|store| store.as_ref().ok())
+                .cloned(),
         ) {
             Ok(session) => {
                 self.player = None;
@@ -123,6 +133,9 @@ impl Analysis {
                         };
                         let state = session.state();
                         let done = state.is_finished();
+                        if done && matches!(session.save_status(), Some(Ok(_))) {
+                            cx.emit(HistoryChanged);
+                        }
                         if done && view.player.is_none() {
                             view.player = session
                                 .audio()
@@ -161,7 +174,16 @@ impl Analysis {
             }
         };
         self.stop_playback();
-        match Session::retry(models.into(), options, self.goal.into(), audio) {
+        match Session::retry_with_history(
+            models.into(),
+            options,
+            self.goal.into(),
+            audio,
+            self.history
+                .as_ref()
+                .and_then(|store| store.as_ref().ok())
+                .cloned(),
+        ) {
             Ok(session) => {
                 self.session = Some(session);
                 self.state = Some(SessionState::Starting);
@@ -173,6 +195,9 @@ impl Analysis {
         cx.notify();
     }
 }
+
+pub(super) struct HistoryChanged;
+impl gpui::EventEmitter<HistoryChanged> for Analysis {}
 
 fn progress_label(stage: ProgressStage) -> &'static str {
     use ProgressStage::*;
@@ -242,6 +267,33 @@ impl Render for Analysis {
                     .child(self.result_content(result, &scheme, window, cx)),
             );
         }
+        if let Some(error) = &self.audio_warning {
+            content = content.child(
+                div()
+                    .text_color(color(ThemeRole::OnSurfaceVariant))
+                    .child(format!("Audio unavailable: {error}")),
+            );
+        }
+        if self.read_only {
+            return content.into_any_element();
+        }
+        if let Some(SessionState::Complete(_)) = self.state {
+            let saved = self
+                .session
+                .as_ref()
+                .and_then(Session::save_status)
+                .or_else(|| {
+                    self.history
+                        .as_ref()
+                        .and_then(|store| store.as_ref().err())
+                        .map(|e| Err(e.clone()))
+                });
+            match saved {
+                Some(Ok(_)) => content = content.child(div().text_color(color(ThemeRole::Primary)).child("Saved to history")),
+                Some(Err(error)) => content = content.child(div().text_color(color(ThemeRole::Error)).child(format!("Could not save history: {error}. Keep this window open to retain the recording."))),
+                None => {}
+            }
+        }
         let active = matches!(self.state, Some(SessionState::Recording { .. }));
         let busy = self.state.as_ref().is_some_and(|s| !s.is_finished());
         let disabled = busy && !active;
@@ -253,6 +305,7 @@ impl Render for Analysis {
         let (title, subtitle) = match &self.state {
             Some(SessionState::Starting) => ("Loading models".into(), String::new()),
             Some(SessionState::Finalizing) => ("Detecting speech".into(), String::new()),
+            Some(SessionState::Saving) => ("Saving recording".into(), String::new()),
             Some(SessionState::Analyzing(progress)) => (
                 progress
                     .map_or("Analyzing voice", |p| progress_label(p.stage))

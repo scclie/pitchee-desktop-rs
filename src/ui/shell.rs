@@ -16,6 +16,8 @@ use gpui::{
 };
 
 pub struct Shell {
+    history: Entity<super::history::History>,
+    _history_subscription: Subscription,
     analysis: Entity<super::analysis::Analysis>,
     selected: Destination,
     root_focus: FocusHandle,
@@ -63,8 +65,18 @@ impl Shell {
     pub fn new(selected: Destination, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let root_focus = cx.focus_handle().tab_index(-1).tab_stop(false);
         root_focus.focus(window);
+        let history = cx.new(super::history::History::new);
+        let analysis = cx.new(super::analysis::Analysis::new);
+        let subscription = cx.subscribe(
+            &analysis,
+            |shell, _, _: &super::analysis::HistoryChanged, cx| {
+                shell.history.update(cx, |history, cx| history.refresh(cx))
+            },
+        );
         let mut shell = Self {
-            analysis: cx.new(super::analysis::Analysis::new),
+            analysis,
+            history,
+            _history_subscription: subscription,
             selected,
             root_focus,
             focus: std::array::from_fn(|index| {
@@ -105,6 +117,18 @@ impl Shell {
     pub(crate) fn set_goal(&mut self, goal: VoicePreference, cx: &mut Context<Self>) {
         self.goal = goal;
         self.refresh_more(cx);
+    }
+
+    pub(crate) fn set_history(
+        &mut self,
+        history: Option<Result<crate::history::HistoryStore, String>>,
+        cx: &mut Context<Self>,
+    ) {
+        self.history.update(cx, |view, cx| {
+            view.store = history.clone();
+            view.refresh(cx);
+        });
+        self.analysis.update(cx, |view, _| view.history = history);
     }
 
     pub(crate) fn set_advanced(
@@ -391,6 +415,9 @@ impl Shell {
 
     fn select(&mut self, destination: Destination, cx: &mut Context<Self>) {
         if self.selected != destination {
+            if self.selected == Destination::Dashboard {
+                self.history.update(cx, |view, cx| view.stop(cx));
+            }
             if self.selected == Destination::Analysis {
                 self.analysis.update(cx, |view, cx| view.cancel(cx));
             }
@@ -400,6 +427,9 @@ impl Shell {
             self.passage_subscription = None;
             self.advanced_subscription = None;
             self.selected = destination;
+            if destination == Destination::Dashboard {
+                self.history.update(cx, |view, cx| view.refresh(cx));
+            }
             if destination == Destination::More {
                 self.mount_more(cx);
             }
@@ -546,6 +576,15 @@ impl Render for Shell {
             div()
                 .size_full()
                 .child(self.analysis.clone())
+                .into_any_element()
+        } else if self.selected == Destination::Dashboard {
+            self.history.update(cx, |view, _| {
+                view.palette = self.palette;
+                view.advanced = self.advanced;
+            });
+            div()
+                .size_full()
+                .child(self.history.clone())
                 .into_any_element()
         } else if let Some(more) = &self.more {
             div().size_full().child(more.clone()).into_any_element()
