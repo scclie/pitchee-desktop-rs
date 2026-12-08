@@ -14,6 +14,7 @@ pub(super) enum Page {
     Overview,
     History,
     Metric(Metric),
+    Activity,
 }
 
 impl History {
@@ -25,7 +26,20 @@ impl History {
     ) {
         self.page = page;
         self.scroll = gpui::ScrollHandle::new();
-        self.dashboard_focus[if page == Page::Overview { 0 } else { 9 }].focus(window);
+        if page == Page::Activity {
+            if self.activity_day.is_none() {
+                match super::activity::today() {
+                    Ok(day) => {
+                        self.activity_day = Some(day);
+                        self.activity_month = Some(day.month_start());
+                    }
+                    Err(error) => self.error = Some(error.to_string()),
+                }
+            }
+            self.activity_focus[0].focus(window);
+        } else {
+            self.dashboard_focus[if page == Page::Overview { 0 } else { 9 }].focus(window);
+        }
         cx.notify();
     }
 
@@ -90,7 +104,7 @@ impl History {
                 (Page::Overview, 4) => 3 + notices,
                 (Page::Overview, 5 | 6) => 4 + notices,
                 (Page::Overview, 7) => 5 + notices,
-                (Page::Overview, _) => 6 + notices,
+                (Page::Overview, _) => 2 + notices,
                 _ => 2,
             });
         }
@@ -166,6 +180,9 @@ impl History {
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<Div> {
         let color = |role| rgba(scheme.color(role).to_rgba());
+        if self.page == Page::Activity {
+            return self.activity_content(scheme, window, cx);
+        }
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |time| time.as_millis().min(u128::from(u64::MAX)) as u64);
@@ -228,10 +245,16 @@ impl History {
             Page::Overview => {
                 body = body
                     .child(
-                        card(scheme)
-                            .px(px(16.))
-                            .py(px(14.))
-                            .child(format!("{} assessments", selection.visible.len())),
+                        self.dashboard_control(
+                            card(scheme)
+                                .px(px(16.))
+                                .py(px(14.))
+                                .child(format!("{} assessments", selection.visible.len())),
+                            8,
+                            Page::Activity,
+                            window,
+                            cx,
+                        ),
                     )
                     .child(self.metric_card(Metric::Overall, 4, &selection, scheme, window, cx));
                 body = body
@@ -257,14 +280,7 @@ impl History {
                                 cx,
                             ))),
                     )
-                    .child(self.metric_card(Metric::Pitch, 7, &selection, scheme, window, cx))
-                    .child(self.dashboard_control(
-                        card(scheme).p(px(16.)).child("Open analysis history →"),
-                        8,
-                        Page::History,
-                        window,
-                        cx,
-                    ));
+                    .child(self.metric_card(Metric::Pitch, 7, &selection, scheme, window, cx));
                 if selection.visible.is_empty() {
                     body = body.child("Your analysis results will appear here.");
                 }
@@ -358,7 +374,7 @@ impl History {
                     );
                 }
             }
-            Page::History => {}
+            Page::History | Page::Activity => {}
         }
         body
     }

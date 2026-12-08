@@ -42,6 +42,12 @@ pub struct HistoryListing {
     pub warnings: Vec<String>,
 }
 
+#[derive(Default)]
+pub struct OpenedDays {
+    pub days: Vec<crate::calendar::LocalDate>,
+    pub warnings: Vec<String>,
+}
+
 pub struct SavedAnalysis {
     pub entry: HistoryEntry,
     pub result: AnalysisResult,
@@ -57,6 +63,76 @@ impl HistoryStore {
         Ok(Self::new(
             recording_path().map_err(other)?.with_file_name("history"),
         ))
+    }
+
+    /// one immutable file per local date avoids cross-instance read-modify-write races
+    pub fn record_opened_day(&self, timestamp: u64) -> io::Result<crate::calendar::LocalDate> {
+        let day = crate::calendar::local_date(timestamp)?;
+        if !day.valid() {
+            return Err(other("unsupported activity date"));
+        }
+        let directory = self.directory(true)?;
+        let root = anchor(&directory);
+        let path = root.join(day_filename(day));
+        match read_private(&path, 4096) {
+            Ok(bytes) => {
+                if decode_day(&bytes)? != day {
+                    return Err(other("activity date mismatch"));
+                }
+                return Ok(day);
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        let bytes = serde_json::to_vec(
+            &json!({"version":1,"year":day.year,"month":day.month,"day":day.day}),
+        )
+        .map_err(other)?;
+        let mut file = tempfile::Builder::new()
+            .prefix(".opened-")
+            .permissions(fs::Permissions::from_mode(0o600))
+            .tempfile_in(root)?;
+        file.write_all(&bytes)?;
+        file.as_file().sync_all()?;
+        match file.persist_noclobber(&path) {
+            Ok(_) => directory.sync_all()?,
+            Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => {
+                if decode_day(&read_private(&path, 4096)?)? != day {
+                    return Err(other("activity date mismatch"));
+                }
+            }
+            Err(error) => return Err(error.error),
+        }
+        Ok(day)
+    }
+
+    pub fn opened_days(&self) -> io::Result<OpenedDays> {
+        let directory = match self.directory(false) {
+            Ok(directory) => directory,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Ok(OpenedDays::default());
+            }
+            Err(error) => return Err(error),
+        };
+        let mut listing = OpenedDays::default();
+        for item in fs::read_dir(anchor(&directory))? {
+            let item = item?;
+            let name = item.file_name().to_string_lossy().into_owned();
+            if !name.starts_with("opened-") || !name.ends_with(".json") {
+                continue;
+            }
+            let day = read_private(&item.path(), 4096).and_then(|bytes| decode_day(&bytes));
+            match day {
+                Ok(day) if day_filename(day) == name => listing.days.push(day),
+                Ok(_) => listing
+                    .warnings
+                    .push(format!("{name}: activity date mismatch")),
+                Err(error) => listing.warnings.push(format!("{name}: {error}")),
+            }
+        }
+        listing.days.sort();
+        listing.days.dedup();
+        Ok(listing)
     }
     fn directory(&self, create: bool) -> io::Result<File> {
         let mut missing = Vec::new();
@@ -239,6 +315,37 @@ fn valid_id(id: &str) -> bool {
         && id.len() > 7
         && id.len() < 96
         && id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+}
+
+fn day_filename(day: crate::calendar::LocalDate) -> String {
+    format!(
+        "opened-{:04}-{:02}-{:02}.json",
+        day.year, day.month, day.day
+    )
+}
+fn decode_day(bytes: &[u8]) -> io::Result<crate::calendar::LocalDate> {
+    let value: Value = serde_json::from_slice(bytes).map_err(other)?;
+    if value["version"].as_u64() != Some(1) {
+        return Err(other("unsupported activity version"));
+    }
+    let day = crate::calendar::LocalDate {
+        year: value["year"]
+            .as_i64()
+            .and_then(|v| i32::try_from(v).ok())
+            .ok_or_else(|| other("invalid activity year"))?,
+        month: value["month"]
+            .as_u64()
+            .and_then(|v| u8::try_from(v).ok())
+            .ok_or_else(|| other("invalid activity month"))?,
+        day: value["day"]
+            .as_u64()
+            .and_then(|v| u8::try_from(v).ok())
+            .ok_or_else(|| other("invalid activity day"))?,
+    };
+    if !day.valid() {
+        return Err(other("invalid activity date"));
+    }
+    Ok(day)
 }
 fn other(error: impl std::fmt::Display) -> io::Error {
     io::Error::other(error.to_string())

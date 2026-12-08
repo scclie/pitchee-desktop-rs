@@ -1,4 +1,5 @@
 mod about;
+mod activity;
 mod advanced;
 mod analysis;
 pub mod app;

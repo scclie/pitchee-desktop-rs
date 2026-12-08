@@ -14,6 +14,10 @@ use gpui::{
 };
 
 pub(super) struct History {
+    pub(super) opened_days: Vec<crate::calendar::LocalDate>,
+    pub(super) activity_month: Option<crate::calendar::LocalDate>,
+    pub(super) activity_day: Option<crate::calendar::LocalDate>,
+    pub(super) activity_focus: [FocusHandle; 35],
     pub(super) scroll: gpui::ScrollHandle,
     pub(super) page: super::dashboard::Page,
     pub(super) range: crate::dashboard::Range,
@@ -35,6 +39,10 @@ pub(super) struct History {
 impl History {
     pub fn new(cx: &mut Context<Self>) -> Self {
         Self {
+            opened_days: Vec::new(),
+            activity_month: None,
+            activity_day: None,
+            activity_focus: std::array::from_fn(|_| cx.focus_handle()),
             page: super::dashboard::Page::Overview,
             range: Default::default(),
             dashboard_focus: std::array::from_fn(|_| cx.focus_handle()),
@@ -77,23 +85,42 @@ impl History {
         self.generation += 1;
         let generation = self.generation;
         self.loading = true;
-        let work = cx
-            .background_executor()
-            .spawn(async move { store.list().map_err(|e| e.to_string()) });
+        let work = cx.background_executor().spawn(async move {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_err(std::io::Error::other)
+                .and_then(|time| u64::try_from(time.as_millis()).map_err(std::io::Error::other));
+            let visit = now.and_then(|now| store.record_opened_day(now));
+            let mut opened = match store.opened_days() {
+                Ok(opened) => opened,
+                Err(error) => crate::history::OpenedDays {
+                    days: Vec::new(),
+                    warnings: vec![error.to_string()],
+                },
+            };
+            if let Err(error) = visit {
+                opened
+                    .warnings
+                    .push(format!("Could not record activity: {error}"));
+            }
+            (store.list().map_err(|e| e.to_string()), opened)
+        });
         self.task = Some(cx.spawn_in(window, async move |view, cx| {
-            let result = work.await;
+            let (result, opened) = work.await;
             let _ = view.update_in(cx, |view, _, cx| {
                 if view.generation != generation {
                     return;
                 }
                 view.loading = false;
+                view.opened_days = opened.days;
+                view.warnings = opened.warnings;
                 match result {
                     Ok(listing) => {
                         view.entries = listing.entries.into_iter().take(100).collect();
                         view.focus = (0..=view.entries.len())
                             .map(|_| cx.focus_handle())
                             .collect();
-                        view.warnings = listing.warnings;
+                        view.warnings.extend(listing.warnings);
                         view.error = None;
                     }
                     Err(error) => view.error = Some(error),
@@ -151,7 +178,11 @@ impl History {
         self.detail = None;
         self.generation += 1;
         self.loading = false;
-        self.dashboard_focus[9].focus(window);
+        if self.page == super::dashboard::Page::Activity {
+            self.activity_focus[0].focus(window);
+        } else {
+            self.dashboard_focus[9].focus(window);
+        }
         cx.notify();
     }
 
@@ -191,7 +222,11 @@ impl Render for History {
                         .p(px(12.))
                         .cursor_pointer()
                         .text_color(color(ThemeRole::Primary))
-                        .child("← Voice analysis history")
+                        .child(match self.page {
+                            super::dashboard::Page::Activity => "← Activity",
+                            super::dashboard::Page::Metric(metric) => metric.title(),
+                            _ => "← Voice analysis history",
+                        })
                         .on_click(cx.listener(|view, _, window, cx| {
                             view.focus[0].focus(window);
                             view.back(window, cx);
@@ -385,6 +420,75 @@ impl Render for History {
 mod tests {
     use super::*;
     use std::{fs, os::unix::fs::PermissionsExt};
+
+    #[gpui::test]
+    fn activity_preserves_selection_across_months_and_saved_record_navigation(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use super::super::{activity::Action, dashboard::Page};
+        use crate::calendar::{local_date, range_start, shift_month};
+        let directory = tempfile::Builder::new()
+            .prefix("pitchee-activity-ui-")
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir_in("/tmp/opencode")
+            .unwrap();
+        let store = HistoryStore::new(directory.path().join("history"));
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64;
+        let timestamp = range_start(now, 90).unwrap() as u64 + 1000;
+        let old_day = local_date(timestamp).unwrap();
+        let result = crate::result::AnalysisResult::parse(include_str!(
+            "../../tests/fixtures/native-feminization.json"
+        ))
+        .unwrap();
+        store
+            .append(
+                &result,
+                &crate::recording::Recording {
+                    samples: vec![0.; 100],
+                    sample_rate: 100,
+                    channels: 1,
+                },
+                timestamp,
+            )
+            .unwrap();
+        let (view, cx) = cx.add_window_view(|_, cx| History::new(cx));
+        view.update(cx, |view, cx| {
+            view.store = Some(Ok(store));
+            view.refresh(cx);
+        });
+        cx.run_until_parked();
+        view.update_in(cx, |view, window, cx| {
+            assert!(!view.opened_days.is_empty());
+            view.route_dashboard(Page::Activity, window, cx);
+            let selected = view.activity_day;
+            let month = view.activity_month.unwrap();
+            view.activity_action(Action::Month(-1), window, cx);
+            assert_eq!(view.activity_month, Some(shift_month(month, -1).unwrap()));
+            assert_eq!(view.activity_day, selected);
+            view.activity_action(Action::Month(1), window, cx);
+            view.activity_action(Action::Month(1), window, cx);
+            assert_eq!(view.activity_month, Some(month));
+            view.activity_action(Action::Day(shift_month(month, 1).unwrap()), window, cx);
+            assert_eq!(view.activity_day, selected);
+            view.activity_month = Some(old_day.month_start());
+            view.activity_action(Action::Day(old_day), window, cx);
+        });
+        cx.run_until_parked();
+        view.update_in(cx, |view, window, cx| view.open(0, window, cx));
+        cx.run_until_parked();
+        view.update_in(cx, |view, window, cx| {
+            let detail = view.detail.as_ref().unwrap().read(cx);
+            assert!(detail.read_only);
+            assert!(!detail.player.as_ref().unwrap().status().opened);
+            view.back(window, cx);
+            assert_eq!(view.page, Page::Activity);
+            assert_eq!(view.activity_day, Some(old_day));
+            assert_eq!(view.activity_month, Some(old_day.month_start()));
+        });
+    }
 
     #[gpui::test]
     fn saved_record_opens_read_only_with_audio_but_without_device_access(

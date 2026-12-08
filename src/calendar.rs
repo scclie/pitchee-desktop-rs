@@ -7,6 +7,105 @@ pub struct LocalDate {
     pub day: u8,
 }
 
+impl LocalDate {
+    pub fn valid(self) -> bool {
+        (1..=9999).contains(&self.year)
+            && (1..=12).contains(&self.month)
+            && (1..=days_in_month(self.year, self.month)).contains(&self.day)
+    }
+    pub fn month_start(self) -> Self {
+        Self { day: 1, ..self }
+    }
+    pub fn label(self) -> String {
+        if !self.valid() {
+            return "Invalid date".into();
+        }
+        let year = self.year - i32::from(self.month < 3);
+        let offsets = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4];
+        let weekday = (year + year / 4 - year / 100
+            + year / 400
+            + offsets[usize::from(self.month - 1)]
+            + i32::from(self.day))
+            % 7;
+        let names = [
+            "Sunday",
+            "Monday",
+            "Tuesday",
+            "Wednesday",
+            "Thursday",
+            "Friday",
+            "Saturday",
+        ];
+        format!(
+            "{} {} {} {}",
+            self.year,
+            MONTHS[usize::from(self.month - 1)],
+            self.day,
+            names[weekday as usize]
+        )
+    }
+}
+
+pub const MONTHS: [&str; 12] = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+];
+
+fn days_in_month(year: i32, month: u8) -> u8 {
+    match month {
+        4 | 6 | 9 | 11 => 30,
+        2 if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) => 29,
+        2 => 28,
+        _ => 31,
+    }
+}
+
+pub fn shift_month(month: LocalDate, offset: i32) -> io::Result<LocalDate> {
+    if !month.valid() {
+        return Err(io::Error::other("invalid calendar month"));
+    }
+    let index = i64::from(month.year) * 12 + i64::from(month.month) - 1 + i64::from(offset);
+    let year = index.div_euclid(12);
+    if !(1..=9999).contains(&year) {
+        return Err(io::Error::other("calendar month exceeds supported years"));
+    }
+    Ok(LocalDate {
+        year: year as i32,
+        month: (index.rem_euclid(12) + 1) as u8,
+        day: 1,
+    })
+}
+
+/// week_start uses Sunday0 through Saturday6, matching java Calendar after zero-basing
+pub fn month_cells(month: LocalDate, week_start: u8) -> io::Result<Vec<Option<LocalDate>>> {
+    if !month.valid() || week_start > 6 {
+        return Err(io::Error::other("invalid calendar grid"));
+    }
+    let table = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4];
+    let year = month.year - i32::from(month.month < 3);
+    let weekday =
+        (year + year / 4 - year / 100 + year / 400 + table[usize::from(month.month - 1)] + 1) % 7;
+    let offset = (weekday + 7 - i32::from(week_start)) % 7;
+    let mut cells = vec![None; offset as usize];
+    for day in 1..=days_in_month(month.year, month.month) {
+        cells.push(Some(LocalDate { day, ..month }));
+    }
+    while !cells.len().is_multiple_of(7) {
+        cells.push(None);
+    }
+    Ok(cells)
+}
+
 fn local_tm(milliseconds: u64) -> io::Result<libc::tm> {
     let seconds = libc::time_t::try_from(milliseconds / 1000).map_err(io::Error::other)?;
     let mut output = MaybeUninit::<libc::tm>::uninit();

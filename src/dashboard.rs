@@ -1,9 +1,57 @@
 //! source InsightsDashboard rules, presentation statistics do not recalculate native scores
+use crate::calendar::LocalDate;
 use crate::{
     calendar::{local_date, range_start},
     history::HistoryEntry,
 };
-use std::{collections::BTreeMap, io};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io,
+};
+
+pub struct Activity {
+    pub opened: BTreeSet<LocalDate>,
+    pub recorded: BTreeSet<LocalDate>,
+    pub earliest_month: LocalDate,
+    records: BTreeMap<LocalDate, Vec<usize>>,
+}
+
+impl Activity {
+    pub fn build(
+        entries: &[HistoryEntry],
+        opened: &[LocalDate],
+        today: LocalDate,
+    ) -> io::Result<Self> {
+        let opened: BTreeSet<_> = opened.iter().copied().collect();
+        let mut records = BTreeMap::<LocalDate, Vec<usize>>::new();
+        for (index, entry) in entries.iter().enumerate() {
+            records
+                .entry(local_date(entry.timestamp_ms)?)
+                .or_default()
+                .push(index);
+        }
+        for indices in records.values_mut() {
+            indices.sort_by(|a, b| entries[*b].timestamp_ms.cmp(&entries[*a].timestamp_ms));
+        }
+        let recorded: BTreeSet<_> = records.keys().copied().collect();
+        let earliest_month = opened
+            .iter()
+            .chain(recorded.iter())
+            .copied()
+            .min()
+            .unwrap_or(today)
+            .month_start();
+        Ok(Self {
+            opened,
+            recorded,
+            earliest_month,
+            records,
+        })
+    }
+    pub fn selected(&self, day: LocalDate) -> &[usize] {
+        self.records.get(&day).map_or(&[], Vec::as_slice)
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum Range {
