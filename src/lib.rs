@@ -1,7 +1,9 @@
 pub mod advanced;
 pub mod assets;
 pub mod audio;
+pub mod calendar;
 pub mod core;
+pub mod dashboard;
 pub mod design;
 pub mod history;
 pub mod insight;

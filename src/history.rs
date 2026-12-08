@@ -32,6 +32,7 @@ pub struct HistoryEntry {
     pub timbre: f64,
     pub naturalness: f64,
     pub mean_hz: Option<f64>,
+    pub variation_hz: Option<f64>,
     pub profile: String,
 }
 
@@ -125,7 +126,8 @@ impl HistoryStore {
         let duration =
             audio.samples.len() as f64 / f64::from(audio.channels) / f64::from(audio.sample_rate);
         let metadata = json!({"version":1,"timestamp_ms":timestamp_ms,"duration_seconds":duration,
-            "score":result.composite,"timbre":result.vfp,"naturalness":result.naturalness,"mean_hz":result.mean_hz,"profile":result.score_profile});
+            "score":result.composite,"timbre":result.vfp,"naturalness":result.naturalness,"mean_hz":result.mean_hz,"profile":result.score_profile,
+            "variation_hz":read_variation(&result.raw_json)});
         let bytes = serde_json::to_vec(&metadata).map_err(other)?;
         let mut commit = tempfile::Builder::new()
             .prefix(".entry-")
@@ -168,7 +170,15 @@ impl HistoryStore {
                     Err(e) => return Err(e),
                 };
                 let value = serde_json::from_slice(&bytes).map_err(other)?;
-                decode_entry(&id, &value).map(Some)
+                let mut entry = decode_entry(&id, &value)?;
+                if value.get("variation_hz").is_none() {
+                    entry.variation_hz =
+                        read_private(&anchor(&directory).join("result.json"), MAX_JSON)
+                            .ok()
+                            .and_then(|bytes| String::from_utf8(bytes).ok())
+                            .and_then(|text| read_variation(&text));
+                }
+                Ok(Some(entry))
             })();
             match loaded {
                 Ok(Some(entry)) => listing.entries.push(entry),
@@ -191,7 +201,7 @@ impl HistoryStore {
         let root = self.directory(false)?;
         let directory = private_directory(&anchor(&root).join(id))?;
         let path = anchor(&directory);
-        let entry = decode_entry(
+        let mut entry = decode_entry(
             id,
             &serde_json::from_slice(&read_private(&path.join("entry.json"), MAX_JSON)?)
                 .map_err(other)?,
@@ -199,6 +209,9 @@ impl HistoryStore {
         let text =
             String::from_utf8(read_private(&path.join("result.json"), MAX_JSON)?).map_err(other)?;
         let result = AnalysisResult::parse(&text).map_err(other)?;
+        if entry.variation_hz.is_none() {
+            entry.variation_hz = read_variation(&text);
+        }
         if entry.score != result.composite
             || entry.timbre != result.vfp
             || entry.naturalness != result.naturalness
@@ -309,6 +322,11 @@ fn decode_entry(id: &str, value: &Value) -> io::Result<HistoryEntry> {
         } else {
             Some(number("mean_hz")?)
         },
+        variation_hz: if value["variation_hz"].is_null() {
+            None
+        } else {
+            Some(number("variation_hz")?)
+        },
         profile: value["profile"]
             .as_str()
             .ok_or_else(|| other("invalid history profile"))?
@@ -340,8 +358,21 @@ fn load_audio(path: &Path) -> io::Result<Recording> {
     Ok(audio)
 }
 
-/// timestamps use UTC until the dashboard's local calendar policy is ported
 pub fn format_timestamp(milliseconds: u64) -> String {
+    crate::calendar::format_local(milliseconds)
+        .unwrap_or_else(|_| format_timestamp_utc(milliseconds))
+}
+
+fn read_variation(raw: &str) -> Option<f64> {
+    serde_json::from_str::<Value>(raw)
+        .ok()?
+        .pointer("/f0/standard_deviation_hz")?
+        .as_f64()
+        .filter(|v| v.is_finite() && *v >= 0.)
+}
+
+/// explicit fallback for timestamps the system calendar cannot represent
+pub fn format_timestamp_utc(milliseconds: u64) -> String {
     let seconds = milliseconds / 1000;
     let z = (seconds / 86400) as i64 + 719468;
     let era = z / 146097;

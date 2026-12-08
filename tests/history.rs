@@ -129,11 +129,11 @@ fn raw_native_fields_are_retained_and_dates_are_explicit_utc() {
     let entry = store.append(&decoded, &recording(), 1709164800000).unwrap();
     assert_eq!(store.load(&entry.id).unwrap().result.raw_json, text);
     assert_eq!(
-        pitchee_desktop_rs::history::format_timestamp(0),
+        pitchee_desktop_rs::history::format_timestamp_utc(0),
         "1970-01-01 00:00 UTC"
     );
     assert_eq!(
-        pitchee_desktop_rs::history::format_timestamp(1709164800000),
+        pitchee_desktop_rs::history::format_timestamp_utc(1709164800000),
         "2024-02-29 00:00 UTC"
     );
 }
@@ -151,4 +151,22 @@ fn summary_mismatch_is_reported_without_rewriting_saved_result() {
     fs::write(path.join("entry.json"), metadata.to_string()).unwrap();
     assert!(store.load(&entry.id).is_err());
     assert_eq!(fs::read(path.join("result.json")).unwrap(), original);
+}
+
+#[test]
+fn older_records_recover_variation_from_their_preserved_native_json() {
+    let dir = root();
+    let store = HistoryStore::new(dir.path().join("history"));
+    let entry = store.append(&result(), &recording(), 0).unwrap();
+    let path = dir
+        .path()
+        .join("history")
+        .join(&entry.id)
+        .join("entry.json");
+    let mut metadata: serde_json::Value =
+        serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    metadata.as_object_mut().unwrap().remove("variation_hz");
+    fs::write(path, metadata.to_string()).unwrap();
+    assert_eq!(store.list().unwrap().entries[0].variation_hz, Some(10.));
+    assert_eq!(store.load(&entry.id).unwrap().entry.variation_hz, Some(10.));
 }

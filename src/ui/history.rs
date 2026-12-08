@@ -14,16 +14,19 @@ use gpui::{
 };
 
 pub(super) struct History {
-    scroll: gpui::ScrollHandle,
+    pub(super) scroll: gpui::ScrollHandle,
+    pub(super) page: super::dashboard::Page,
+    pub(super) range: crate::dashboard::Range,
+    pub(super) dashboard_focus: [FocusHandle; 10],
     pub store: Option<Result<HistoryStore, String>>,
     pub palette: Palette,
     pub advanced: crate::advanced::AdvancedSettings,
-    entries: Vec<HistoryEntry>,
-    focus: Vec<FocusHandle>,
+    pub(super) entries: Vec<HistoryEntry>,
+    pub(super) focus: Vec<FocusHandle>,
     loaded: bool,
-    loading: bool,
-    error: Option<String>,
-    warnings: Vec<String>,
+    pub(super) loading: bool,
+    pub(super) error: Option<String>,
+    pub(super) warnings: Vec<String>,
     detail: Option<Entity<Analysis>>,
     generation: u64,
     task: Option<Task<()>>,
@@ -32,6 +35,9 @@ pub(super) struct History {
 impl History {
     pub fn new(cx: &mut Context<Self>) -> Self {
         Self {
+            page: super::dashboard::Page::Overview,
+            range: Default::default(),
+            dashboard_focus: std::array::from_fn(|_| cx.focus_handle()),
             scroll: gpui::ScrollHandle::new(),
             store: None,
             palette: Palette::default(),
@@ -96,7 +102,7 @@ impl History {
             });
         }));
     }
-    fn open(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(Ok(store)) = self.store.clone() else {
             return;
         };
@@ -140,11 +146,12 @@ impl History {
             });
         }));
     }
-    fn back(&mut self, cx: &mut Context<Self>) {
+    fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.stop(cx);
         self.detail = None;
         self.generation += 1;
         self.loading = false;
+        self.dashboard_focus[9].focus(window);
         cx.notify();
     }
 
@@ -187,11 +194,13 @@ impl Render for History {
                         .child("← Voice analysis history")
                         .on_click(cx.listener(|view, _, window, cx| {
                             view.focus[0].focus(window);
-                            view.back(cx);
+                            view.back(window, cx);
                         }))
                         .on_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
                             match event.keystroke.key.as_str() {
-                                "enter" | "space" | "escape" if !event.is_held => view.back(cx),
+                                "enter" | "space" | "escape" if !event.is_held => {
+                                    view.back(window, cx)
+                                }
                                 "tab" => {
                                     if event.keystroke.modifiers.shift {
                                         window.focus_prev();
@@ -211,6 +220,11 @@ impl Render for History {
         if !self.loaded && !self.loading {
             self.load(window, cx);
         }
+        if self.page != super::dashboard::Page::History {
+            return self
+                .dashboard_content(&scheme, window, cx)
+                .into_any_element();
+        }
         let mut body = div()
             .id("history-list")
             .size_full()
@@ -225,13 +239,19 @@ impl Render for History {
                 div()
                     .text_size(px(28.))
                     .font_weight(FontWeight::BOLD)
-                    .child("Dashboard"),
+                    .child("Voice analysis history"),
             )
             .child(
                 div()
                     .text_size(px(22.))
                     .font_weight(FontWeight::BOLD)
-                    .child("Voice analysis history"),
+                    .child(self.dashboard_control(
+                        div().child("← Dashboard"),
+                        9,
+                        super::dashboard::Page::Overview,
+                        window,
+                        cx,
+                    )),
             )
             .child(
                 div()
@@ -389,7 +409,17 @@ mod tests {
         let (view, cx) = cx.add_window_view(|_, cx| History::new(cx));
         view.update(cx, |view, cx| {
             view.store = Some(Ok(store));
+            view.range = crate::dashboard::Range::All;
             view.refresh(cx);
+        });
+        cx.run_until_parked();
+        view.update_in(cx, |view, window, cx| {
+            assert_eq!(view.entries[0].variation_hz, Some(10.));
+            view.route_dashboard(
+                super::super::dashboard::Page::Metric(crate::dashboard::Metric::Pitch),
+                window,
+                cx,
+            );
         });
         cx.run_until_parked();
         view.update_in(cx, |view, window, cx| {
@@ -397,13 +427,17 @@ mod tests {
             view.open(0, window, cx);
         });
         cx.run_until_parked();
-        view.update(cx, |view, cx| {
+        view.update_in(cx, |view, window, cx| {
             let detail = view.detail.as_ref().unwrap().read(cx);
             assert!(detail.read_only);
             assert!(detail.player.is_some());
             assert!(!detail.player.as_ref().unwrap().status().opened);
-            view.back(cx);
+            view.back(window, cx);
             assert!(view.detail.is_none());
+            assert_eq!(
+                view.page,
+                super::super::dashboard::Page::Metric(crate::dashboard::Metric::Pitch)
+            );
         });
     }
 }

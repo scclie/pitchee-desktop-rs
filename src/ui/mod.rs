@@ -2,6 +2,7 @@ mod about;
 mod advanced;
 mod analysis;
 pub mod app;
+mod dashboard;
 mod history;
 mod knowledge;
 pub mod more;
