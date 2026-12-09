@@ -41,8 +41,55 @@ pub struct Session {
 struct Shared {
     state: Mutex<SessionState>,
     audio: Mutex<Option<Arc<Recording>>>,
-    saved: Mutex<Option<Result<String, String>>>,
+    saved: Mutex<HistorySave>,
+    meter: Mutex<Option<crate::audio::CaptureMeter>>,
     command: AtomicU8,
+}
+
+#[derive(Default)]
+struct HistorySave {
+    status: Option<Result<String, String>>,
+    busy: bool,
+    timestamp_ms: Option<u64>,
+    published: Option<(crate::history::HistoryStore, String)>,
+}
+
+fn now_ms() -> Result<u64, String> {
+    let millis = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|e| e.to_string())?
+        .as_millis();
+    u64::try_from(millis).map_err(|e| e.to_string())
+}
+
+fn save_completed(shared: &Shared, result: &AnalysisResult, history: crate::history::HistoryStore) {
+    let (timestamp, pending) = {
+        let mut save = shared.saved.lock().unwrap_or_else(|e| e.into_inner());
+        save.busy = true;
+        if save.timestamp_ms.is_none() {
+            save.timestamp_ms = now_ms().ok();
+        }
+        (save.timestamp_ms, save.published.clone())
+    };
+    let (history, mut published) = pending.map_or((history, None), |(store, id)| (store, Some(id)));
+    let saved = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let timestamp = timestamp.ok_or("recording timestamp is unavailable")?;
+        let audio = shared
+            .audio
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .ok_or("recording is unavailable")?;
+        history
+            .append_retrying(result, &audio, timestamp, &mut published)
+            .map(|entry| entry.id)
+            .map_err(|e| e.to_string())
+    }))
+    .unwrap_or_else(|_| Err("History worker stopped unexpectedly".into()));
+    let mut save = shared.saved.lock().unwrap_or_else(|e| e.into_inner());
+    save.published = published.map(|id| (history, id));
+    save.status = Some(saved);
+    save.busy = false;
 }
 
 impl Shared {
@@ -166,7 +213,8 @@ impl Session {
         let shared = Arc::new(Shared {
             state: Mutex::new(SessionState::Starting),
             audio: Mutex::new(audio),
-            saved: Mutex::new(None),
+            saved: Mutex::new(HistorySave::default()),
+            meter: Mutex::new(None),
             command: AtomicU8::new(0),
         });
         let worker = Arc::clone(&shared);
@@ -180,30 +228,19 @@ impl Session {
                         return Ok(None);
                     }
                     let result = job(&worker, &mut analyzer)?;
+                    if result.is_some() {
+                        worker
+                            .saved
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .timestamp_ms = now_ms().ok();
+                    }
                     if let Some(result) = &result
                         && let Some(history) = &history
                         && !worker.cancelled()
                     {
                         worker.set(SessionState::Saving);
-                        let audio = worker
-                            .audio
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .clone();
-                        let saved = audio
-                            .ok_or_else(|| "recording is unavailable".to_owned())
-                            .and_then(|audio| {
-                                let millis = std::time::SystemTime::now()
-                                    .duration_since(std::time::UNIX_EPOCH)
-                                    .map_err(|e| e.to_string())?
-                                    .as_millis();
-                                let millis = u64::try_from(millis).map_err(|e| e.to_string())?;
-                                history
-                                    .append(result, &audio, millis)
-                                    .map(|entry| entry.id)
-                                    .map_err(|e| e.to_string())
-                            });
-                        *worker.saved.lock().unwrap_or_else(|e| e.into_inner()) = Some(saved);
+                        save_completed(&worker, result, history.clone());
                     }
                     Ok(result)
                 }));
@@ -249,7 +286,48 @@ impl Session {
             .saved
             .lock()
             .unwrap_or_else(|e| e.into_inner())
+            .status
             .clone()
+    }
+
+    pub fn is_saving(&self) -> bool {
+        self.shared
+            .saved
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .busy
+    }
+
+    /// save only, preserving the completed analysis and accepted PCM while the worker runs
+    pub fn retry_save(&self, history: crate::history::HistoryStore) -> std::io::Result<bool> {
+        let SessionState::Complete(result) = self.state() else {
+            return Ok(false);
+        };
+        let mut save = self.shared.saved.lock().unwrap_or_else(|e| e.into_inner());
+        // navigation cancels active work, not an explicit save of a retained completed result
+        if save.busy || matches!(save.status, Some(Ok(_))) {
+            return Ok(false);
+        }
+        save.busy = true;
+        let worker = Arc::clone(&self.shared);
+        if let Err(error) = thread::Builder::new()
+            .name("pitchee-save".into())
+            .spawn(move || save_completed(&worker, &result, history))
+        {
+            save.busy = false;
+            save.status = Some(Err(error.to_string()));
+            return Err(error);
+        }
+        Ok(true)
+    }
+
+    pub fn take_peak(&self) -> f32 {
+        self.shared
+            .meter
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map_or(0., |meter| meter.take_peak())
     }
 
     pub fn stop(&self) {
@@ -271,12 +349,18 @@ impl Drop for Session {
 }
 
 trait Input {
+    fn meter(&self) -> Option<crate::audio::CaptureMeter> {
+        None
+    }
     fn status(&self) -> Result<CaptureStatus, AudioError>;
     fn window(&mut self) -> Option<CaptureWindow>;
     fn finish(self) -> Result<(Recording, Vec<CaptureWindow>), AudioError>;
 }
 
 impl Input for Capture {
+    fn meter(&self) -> Option<crate::audio::CaptureMeter> {
+        Some(self.meter())
+    }
     fn status(&self) -> Result<CaptureStatus, AudioError> {
         self.status()
     }
@@ -349,6 +433,7 @@ fn run(
     profile: ScoreProfile,
 ) -> Result<Option<AnalysisResult>, String> {
     let mut tracker = SpeechIntervalTracker::default();
+    *shared.meter.lock().unwrap_or_else(|e| e.into_inner()) = capture.meter();
     shared.set(SessionState::Recording {
         elapsed: 0.0,
         speech: 0.0,
@@ -424,9 +509,162 @@ fn run(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::{collections::VecDeque, rc::Rc};
+
+    pub(crate) fn completed_fixture() -> Session {
+        let session = Session {
+            shared: Arc::new(shared()),
+        };
+        session.shared.set(SessionState::Complete(
+            AnalysisResult::parse(include_str!(
+                "../tests/fixtures/native-masculinization.json"
+            ))
+            .unwrap(),
+        ));
+        *session.shared.audio.lock().unwrap() = Some(Arc::new(recording(6)));
+        session.shared.saved.lock().unwrap().timestamp_ms = Some(1234);
+        session
+    }
+
+    #[test]
+    fn published_save_retry_resyncs_same_id_and_never_resurrects_deleted_audio() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir_in("/tmp/opencode")
+            .unwrap();
+        let store = crate::history::HistoryStore::new(directory.path().join("history"));
+        let session = completed_fixture();
+        let SessionState::Complete(result) = session.state() else {
+            panic!()
+        };
+        let mut published = None;
+        let entry = store
+            .append_retrying(&result, &session.audio().unwrap(), 1234, &mut published)
+            .unwrap();
+        assert_eq!(published.as_ref(), Some(&entry.id));
+        {
+            let mut save = session.shared.saved.lock().unwrap();
+            save.status = Some(Err("sync failed after publication".into()));
+            save.published = Some((store.clone(), entry.id.clone()));
+        }
+        // a caller cannot redirect an already-published attempt into a second store
+        let other = crate::history::HistoryStore::new(directory.path().join("other"));
+        assert!(session.retry_save(other.clone()).unwrap());
+        wait_for_save(&session);
+        assert_eq!(session.save_status(), Some(Ok(entry.id.clone())));
+        assert_eq!(store.list().unwrap().entries.len(), 1);
+        assert!(other.list().unwrap().entries.is_empty());
+        let mut wrong_audio = recording(6);
+        wrong_audio.samples[0] = 0.1;
+        assert!(
+            store
+                .append_retrying(&result, &wrong_audio, 1234, &mut published)
+                .is_err()
+        );
+        store.delete(&entry.id).unwrap();
+        assert!(
+            store
+                .append_retrying(&result, &session.audio().unwrap(), 1234, &mut published)
+                .is_err()
+        );
+        assert!(store.list().unwrap().entries.is_empty());
+    }
+
+    #[test]
+    fn concurrent_save_actions_publish_once_and_cancelled_work_refuses_retry() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir_in("/tmp/opencode")
+            .unwrap();
+        let store = crate::history::HistoryStore::new(directory.path().join("history"));
+        let session = Arc::new(completed_fixture());
+        let mut threads = Vec::new();
+        for _ in 0..8 {
+            let session = Arc::clone(&session);
+            let store = store.clone();
+            threads.push(thread::spawn(move || session.retry_save(store).unwrap()));
+        }
+        assert_eq!(
+            threads
+                .into_iter()
+                .map(|thread| thread.join().unwrap())
+                .filter(|started| *started)
+                .count(),
+            1
+        );
+        wait_for_save(&session);
+        assert_eq!(store.list().unwrap().entries.len(), 1);
+        let cancelled = completed_fixture();
+        cancelled.shared.set(SessionState::Cancelled);
+        cancelled.cancel();
+        assert!(!cancelled.retry_save(store).unwrap());
+    }
+
+    #[test]
+    fn navigation_cancel_keeps_retained_completed_result_saveable() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir_in("/tmp/opencode")
+            .unwrap();
+        let store = crate::history::HistoryStore::new(directory.path().join("history"));
+        let session = completed_fixture();
+        session.cancel();
+        assert!(session.retry_save(store.clone()).unwrap());
+        wait_for_save(&session);
+        assert!(matches!(session.state(), SessionState::Complete(_)));
+        assert_eq!(store.list().unwrap().entries.len(), 1);
+    }
+
+    #[test]
+    fn save_only_retry_keeps_result_audio_and_original_timestamp_without_inference() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir_in("/tmp/opencode")
+            .unwrap();
+        let path = directory.path().join("blocked");
+        std::fs::write(&path, b"untouched").unwrap();
+        let store = crate::history::HistoryStore::new(path.clone());
+        let result = AnalysisResult::parse(include_str!(
+            "../tests/fixtures/native-masculinization.json"
+        ))
+        .unwrap();
+        let audio = Arc::new(recording(6));
+        let session = Session {
+            shared: Arc::new(shared()),
+        };
+        session.shared.set(SessionState::Complete(result.clone()));
+        *session.shared.audio.lock().unwrap() = Some(audio.clone());
+        session.shared.saved.lock().unwrap().timestamp_ms = Some(1234);
+        assert!(session.retry_save(store.clone()).unwrap());
+        wait_for_save(&session);
+        assert!(session.save_status().unwrap().is_err());
+        assert!(matches!(session.state(), SessionState::Complete(ref saved) if *saved == result));
+        assert!(Arc::ptr_eq(&session.audio().unwrap(), &audio));
+        assert_eq!(std::fs::read(&path).unwrap(), b"untouched");
+        std::fs::rename(&path, directory.path().join("preserved")).unwrap();
+        assert!(session.retry_save(store.clone()).unwrap());
+        wait_for_save(&session);
+        assert!(session.save_status().unwrap().is_ok());
+        assert!(!session.retry_save(store.clone()).unwrap());
+        let listing = store.list().unwrap();
+        assert_eq!(listing.entries.len(), 1);
+        assert_eq!(listing.entries[0].timestamp_ms, 1234);
+        assert_eq!(store.load(&listing.entries[0].id).unwrap().result, result);
+    }
+
+    fn wait_for_save(session: &Session) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while session.is_saving() {
+            assert!(std::time::Instant::now() < deadline);
+            thread::yield_now();
+        }
+    }
 
     struct FakeInput {
         recording: Recording,
@@ -488,7 +726,8 @@ mod tests {
         Shared {
             state: Mutex::new(SessionState::Starting),
             audio: Mutex::new(None),
-            saved: Mutex::new(None),
+            saved: Mutex::new(HistorySave::default()),
+            meter: Mutex::new(None),
             command: AtomicU8::new(0),
         }
     }

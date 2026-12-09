@@ -5,7 +5,7 @@ use std::{
     fmt,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering},
         mpsc::{self, Receiver, SyncSender},
     },
     time::{Duration, Instant},
@@ -62,6 +62,16 @@ pub struct CaptureWindow {
     pub recording: Recording,
 }
 
+/// observation only, no stream ownership or access to the callback buffer
+#[derive(Clone, Default)]
+pub struct CaptureMeter(Arc<AtomicU32>);
+
+impl CaptureMeter {
+    pub fn take_peak(&self) -> f32 {
+        f32::from_bits(self.0.swap(0, Ordering::AcqRel))
+    }
+}
+
 impl Capture {
     pub fn start() -> Result<Self, AudioError> {
         Self::open(false)
@@ -115,6 +125,10 @@ impl Capture {
     /// stream, sample and five-second inactivity failures are sticky until stop
     pub fn status(&self) -> Result<CaptureStatus, AudioError> {
         self.shared.status()
+    }
+
+    pub fn meter(&self) -> CaptureMeter {
+        self.shared.meter.clone()
     }
 
     pub fn stop(mut self) -> Result<Recording, AudioError> {
@@ -180,6 +194,7 @@ struct Publication {
 }
 
 struct Shared {
+    meter: CaptureMeter,
     buffer: Mutex<Buffer>,
     rate: u32,
     channels: u16,
@@ -210,6 +225,7 @@ impl Shared {
             .try_reserve_exact(limit)
             .map_err(|_| AudioError::Allocation)?;
         Ok(Self {
+            meter: CaptureMeter::default(),
             buffer: Mutex::new(Buffer {
                 samples,
                 closed: false,
@@ -276,6 +292,7 @@ impl Shared {
         }
         let previous_frames = buffer.samples.len() / usize::from(self.channels);
         let remaining = self.limit - buffer.samples.len();
+        let mut peak = 0_f32;
         for sample in samples.iter().take(remaining) {
             let value = sample.normalize();
             if !value.is_finite() || !(-1.0..=1.0).contains(&value) {
@@ -283,7 +300,10 @@ impl Shared {
                 return;
             }
             buffer.samples.push(value);
+            peak = peak.max(value.abs());
         }
+        // positive float bits preserve ordering, only one atomic update per callback
+        self.meter.0.fetch_max(peak.to_bits(), Ordering::Release);
         if !samples.is_empty() {
             self.last_samples_ms
                 .store(self.elapsed_ms(), Ordering::Release);
@@ -445,6 +465,23 @@ impl Normalize for u16 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn meter_drains_peak_without_changing_pcm_or_capture_status() {
+        let state = super::Shared::new(100, 2).unwrap();
+        let meter = state.meter.clone();
+        state.push(&[0.25_f32, -0.5, 0.1, 0.2]);
+        state.push(&[0.1_f32, -0.25]);
+        assert_eq!(meter.take_peak(), 0.5);
+        assert_eq!(meter.take_peak(), 0.0);
+        assert_eq!(state.status().unwrap().duration.as_secs_f64(), 0.03);
+        assert_eq!(
+            state.finish().unwrap().samples,
+            [0.25, -0.5, 0.1, 0.2, 0.1, -0.25]
+        );
+        state.push(&[1_f32, 1.]);
+        assert_eq!(meter.take_peak(), 0.0);
+    }
+
     use super::*;
 
     #[test]

@@ -17,6 +17,9 @@ use gpui::{
 use std::{path::PathBuf, time::Duration};
 
 pub(super) struct Analysis {
+    pub(super) capture_visual: super::recording_stage::CaptureVisual,
+    pub(super) save_focus: FocusHandle,
+    pub(super) save_error: Option<String>,
     pub(super) passage_pager: super::reading_passage::Pager,
     pub(super) passage_focus: FocusHandle,
     pub(super) history: Option<Result<crate::history::HistoryStore, String>>,
@@ -32,7 +35,7 @@ pub(super) struct Analysis {
     pub(super) detail: Option<super::result_details::DetailPage>,
     pub(super) detail_focus: [FocusHandle; 12],
     pub(super) detail_scroll: gpui::ScrollHandle,
-    session: Option<Session>,
+    pub(super) session: Option<Session>,
     pub(super) state: Option<SessionState>,
     poll: Option<Task<()>>,
     focus: FocusHandle,
@@ -45,6 +48,9 @@ pub(super) struct Analysis {
 impl Analysis {
     pub fn new(cx: &mut Context<Self>) -> Self {
         Self {
+            capture_visual: Default::default(),
+            save_focus: cx.focus_handle(),
+            save_error: None,
             passage_pager: Default::default(),
             passage_focus: cx.focus_handle(),
             history: None,
@@ -80,6 +86,9 @@ impl Analysis {
     }
 
     fn action(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.session.as_ref().is_some_and(Session::is_saving) {
+            return;
+        }
         if let Some(session) = &self.session
             && !session.state().is_finished()
         {
@@ -113,6 +122,8 @@ impl Analysis {
                 .cloned(),
         ) {
             Ok(session) => {
+                self.capture_visual = Default::default();
+                self.save_error = None;
                 self.player = None;
                 self.player_expanded = false;
                 self.session = Some(session);
@@ -131,14 +142,20 @@ impl Analysis {
                     .timer(Duration::from_millis(50))
                     .await;
                 let done = view
-                    .update_in(cx, |view, _, cx| {
+                    .update_in(cx, |view, window, cx| {
                         let Some(session) = &view.session else {
                             return true;
                         };
                         let state = session.state();
-                        let done = state.is_finished();
+                        if matches!(state, SessionState::Recording { .. }) {
+                            view.capture_visual.push_peak(session.take_peak());
+                        }
+                        let done = state.is_finished() && !session.is_saving();
                         if done && matches!(session.save_status(), Some(Ok(_))) {
                             cx.emit(HistoryChanged);
+                            if view.save_focus.is_focused(window) && window.is_window_active() {
+                                view.focus.focus(window);
+                            }
                         }
                         if done && view.player.is_none() {
                             view.player = session
@@ -158,7 +175,11 @@ impl Analysis {
     }
 
     pub(super) fn retry_analysis(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(session) = self.session.as_ref().filter(|s| s.state().is_finished()) else {
+        let Some(session) = self
+            .session
+            .as_ref()
+            .filter(|s| s.state().is_finished() && !s.is_saving())
+        else {
             return;
         };
         let Some(audio) = session.audio() else {
@@ -189,6 +210,7 @@ impl Analysis {
                 .cloned(),
         ) {
             Ok(session) => {
+                self.save_error = None;
                 self.session = Some(session);
                 self.state = Some(SessionState::Starting);
                 self.detail = None;
@@ -282,31 +304,27 @@ impl Render for Analysis {
             return content.into_any_element();
         }
         if let Some(SessionState::Complete(_)) = self.state {
-            let saved = self
-                .session
-                .as_ref()
-                .and_then(Session::save_status)
-                .or_else(|| {
-                    self.history
-                        .as_ref()
-                        .and_then(|store| store.as_ref().err())
-                        .map(|e| Err(e.clone()))
-                });
-            match saved {
-                Some(Ok(_)) => content = content.child(div().text_color(color(ThemeRole::Primary)).child("Saved to history")),
-                Some(Err(error)) => content = content.child(div().text_color(color(ThemeRole::Error)).child(format!("Could not save history: {error}. Keep this window open to retain the recording."))),
-                None => {}
-            }
+            content = content.child(self.history_save_content(&scheme, window, cx));
         }
         let active = matches!(self.state, Some(SessionState::Recording { .. }));
-        let busy = self.state.as_ref().is_some_and(|s| !s.is_finished());
+        let busy = self.state.as_ref().is_some_and(|s| !s.is_finished())
+            || self.session.as_ref().is_some_and(Session::is_saving);
         let disabled = busy && !active;
         let fraction = match self.state {
             Some(SessionState::Recording { speech, .. }) => (speech / 5.).clamp(0., 1.),
-            Some(SessionState::Analyzing(Some(event))) => event.fraction,
+            Some(SessionState::Starting) => 0.04,
+            Some(SessionState::Finalizing | SessionState::Analyzing(None)) => 0.11,
+            Some(SessionState::Analyzing(Some(event))) => 0.11 + 0.89 * event.fraction,
+            Some(SessionState::Saving) => 1.,
             _ => 0.,
         };
-        let (title, subtitle) = match &self.state {
+        let visual =
+            self.capture_visual
+                .frame(active, busy, fraction as f32, std::time::Instant::now());
+        if visual.moving {
+            window.request_animation_frame();
+        }
+        let (mut title, subtitle) = match &self.state {
             Some(SessionState::Starting) => ("Loading models".into(), String::new()),
             Some(SessionState::Finalizing) => ("Detecting speech".into(), String::new()),
             Some(SessionState::Saving) => ("Saving recording".into(), String::new()),
@@ -325,6 +343,9 @@ impl Render for Analysis {
             Some(SessionState::Complete(_)) => ("Record again".into(), String::new()),
             _ => ("Tap to start recording".into(), "At least 5 seconds".into()),
         };
+        if self.session.as_ref().is_some_and(Session::is_saving) {
+            title = "Saving recording".into();
+        }
         let mut button = div()
             .id("record-action")
             .track_focus(&self.focus)
@@ -339,9 +360,11 @@ impl Render for Analysis {
             .flex()
             .items_center()
             .justify_center()
-            .on_click(cx.listener(|view, _, window, cx| {
-                view.focus.focus(window);
-                view.action(window, cx);
+            .on_click(cx.listener(|view, event, window, cx| {
+                if matches!(event, gpui::ClickEvent::Mouse(_)) {
+                    view.focus.focus(window);
+                    view.action(window, cx);
+                }
             }))
             .on_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
                 if matches!(event.keystroke.key.as_str(), "enter" | "space") && !event.is_held {
@@ -390,18 +413,44 @@ impl Render for Analysis {
                 .child(
                     div()
                         .relative()
-                        .size(px(172.))
-                        .rounded_full()
-                        .border_4()
-                        .border_color(super::source_card::with_alpha(
-                            color(ThemeRole::Primary),
-                            0.16,
-                        ))
+                        .w_full()
+                        .h(px(220.))
+                        .flex_none()
                         .flex()
                         .items_center()
                         .justify_center()
-                        .child(progress_arc(fraction, color(ThemeRole::Primary)))
-                        .child(button),
+                        .child(self.capture_visual.waveform(&scheme, visual.alpha))
+                        .when(active, |view| {
+                            view.child(
+                                div()
+                                    .absolute()
+                                    .size(px(184. * visual.pulse))
+                                    .rounded_full()
+                                    .bg(super::source_card::with_alpha(
+                                        color(ThemeRole::PrimaryContainer),
+                                        0.46,
+                                    )),
+                            )
+                        })
+                        .child(
+                            div()
+                                .relative()
+                                .size(px(172.))
+                                .rounded_full()
+                                .border_4()
+                                .border_color(super::source_card::with_alpha(
+                                    color(ThemeRole::Primary),
+                                    0.16,
+                                ))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(progress_arc(
+                                    f64::from(visual.progress),
+                                    color(ThemeRole::Primary),
+                                ))
+                                .child(button),
+                        ),
                 )
                 .child(
                     div()

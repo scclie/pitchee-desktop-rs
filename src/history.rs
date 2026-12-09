@@ -239,6 +239,36 @@ impl HistoryStore {
         audio: &Recording,
         timestamp_ms: u64,
     ) -> io::Result<HistoryEntry> {
+        self.append_retrying(result, audio, timestamp_ms, &mut None)
+    }
+
+    /// retain a published id across in-memory retries after a directory-sync failure
+    pub(crate) fn append_retrying(
+        &self,
+        result: &AnalysisResult,
+        audio: &Recording,
+        timestamp_ms: u64,
+        published: &mut Option<String>,
+    ) -> io::Result<HistoryEntry> {
+        if let Some(id) = published {
+            let loaded = self.load(id)?;
+            let saved_audio = loaded
+                .audio
+                .ok_or_else(|| other("published history audio is unavailable"))?;
+            if loaded.entry.timestamp_ms != timestamp_ms
+                || loaded.result != *result
+                || saved_audio.samples != audio.samples
+                || saved_audio.sample_rate != audio.sample_rate
+                || saved_audio.channels != audio.channels
+            {
+                return Err(other(
+                    "published history record does not match this save attempt",
+                ));
+            }
+            self.entry_directory(id)?.sync_all()?;
+            self.directory(false)?.sync_all()?;
+            return Ok(loaded.entry);
+        }
         let decoded = AnalysisResult::parse(&result.raw_json).map_err(other)?;
         audio.validate().map_err(other)?;
         if result.raw_json.len() as u64 > MAX_JSON || audio.samples.len() as u64 * 4 + 68 > MAX_WAV
@@ -282,6 +312,7 @@ impl HistoryStore {
             .persist_noclobber(stage.path().join("entry.json"))
             .map_err(|e| e.error)?;
         let kept = stage.keep();
+        *published = Some(id.clone());
         // after publication, sync errors leave the committed record intact for recovery
         private_directory(&kept)?.sync_all()?;
         root.sync_all()?;
