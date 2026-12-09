@@ -17,6 +17,8 @@ use gpui::{
 use std::{path::PathBuf, time::Duration};
 
 pub(super) struct Analysis {
+    pub(super) passage_pager: super::reading_passage::Pager,
+    pub(super) passage_focus: FocusHandle,
     pub(super) history: Option<Result<crate::history::HistoryStore, String>>,
     pub(super) read_only: bool,
     pub(super) audio_warning: Option<String>,
@@ -43,6 +45,8 @@ pub(super) struct Analysis {
 impl Analysis {
     pub fn new(cx: &mut Context<Self>) -> Self {
         Self {
+            passage_pager: Default::default(),
+            passage_focus: cx.focus_handle(),
             history: None,
             read_only: false,
             audio_warning: None,
@@ -422,21 +426,8 @@ impl Render for Analysis {
                 content = content.child(self.player_content(&scheme, window, cx));
             }
         }
-        let passage = self.passages.active(None);
         content
-            .child(
-                div()
-                    .flex_none()
-                    .text_color(color(ThemeRole::OnSurfaceVariant))
-                    .text_size(px(14.))
-                    .line_height(px(20.))
-                    .child(
-                        div()
-                            .font_weight(FontWeight::BOLD)
-                            .child(passage.title.to_owned()),
-                    )
-                    .child(passage.text.to_owned()),
-            )
+            .child(self.reading_passage(&scheme, window, cx))
             .into_any_element()
     }
 }
