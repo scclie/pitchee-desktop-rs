@@ -5,7 +5,7 @@ use std::{
     fmt,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering},
         mpsc::{self, Receiver, SyncSender},
     },
     time::{Duration, Instant},
@@ -13,6 +13,7 @@ use std::{
 
 #[derive(Debug)]
 pub enum AudioError {
+    InputBusy,
     NoInput,
     Device(String),
     UnsupportedFormat,
@@ -30,6 +31,7 @@ pub enum AudioError {
 impl fmt::Display for AudioError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let message = match self {
+            Self::InputBusy => "another recording is still stopping; try again shortly",
             Self::NoInput => "no default audio input is available",
             Self::Device(reason) => return write!(f, "could not open audio input: {reason}"),
             Self::UnsupportedFormat => "audio input sample format is unsupported",
@@ -55,6 +57,23 @@ pub struct Capture {
     stream: Option<cpal::Stream>,
     shared: Arc<Shared>,
     windows: Option<Receiver<CaptureWindow>>,
+    _lease: InputLease,
+}
+
+static INPUT_OPEN: AtomicBool = AtomicBool::new(false);
+struct InputLease;
+impl InputLease {
+    fn acquire() -> Result<Self, AudioError> {
+        INPUT_OPEN
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .map(|_| Self)
+            .map_err(|_| AudioError::InputBusy)
+    }
+}
+impl Drop for InputLease {
+    fn drop(&mut self) {
+        INPUT_OPEN.store(false, Ordering::Release);
+    }
 }
 
 pub struct CaptureWindow {
@@ -74,14 +93,20 @@ impl CaptureMeter {
 
 impl Capture {
     pub fn start() -> Result<Self, AudioError> {
-        Self::open(false)
+        Self::open(None)
     }
 
     pub fn start_assessment() -> Result<Self, AudioError> {
-        Self::open(true)
+        Self::open(Some(60))
     }
 
-    fn open(assessment: bool) -> Result<Self, AudioError> {
+    pub fn start_realtime() -> Result<Self, AudioError> {
+        Self::open(Some(120))
+    }
+
+    fn open(seconds: Option<usize>) -> Result<Self, AudioError> {
+        // the lease drops after the stream, including during cross-screen cancellation
+        let lease = InputLease::acquire()?;
         let device = cpal::default_host()
             .default_input_device()
             .ok_or(AudioError::NoInput)?;
@@ -96,8 +121,9 @@ impl Capture {
             return Err(AudioError::UnsupportedFormat);
         }
         let config: cpal::StreamConfig = supported.into();
-        let (shared, windows) = if assessment {
-            let (shared, windows) = Shared::assessment(config.sample_rate.0, config.channels)?;
+        let (shared, windows) = if let Some(seconds) = seconds {
+            let (shared, windows) =
+                Shared::streaming(config.sample_rate.0, config.channels, seconds)?;
             (shared, Some(windows))
         } else {
             (Shared::new(config.sample_rate.0, config.channels)?, None)
@@ -118,6 +144,7 @@ impl Capture {
             stream: Some(stream),
             shared,
             windows,
+            _lease: lease,
         })
     }
 
@@ -242,8 +269,17 @@ impl Shared {
         })
     }
 
+    #[cfg(test)]
     fn assessment(rate: u32, channels: u16) -> Result<(Self, Receiver<CaptureWindow>), AudioError> {
-        let mut state = Self::with_limit(rate, channels, 60)?;
+        Self::streaming(rate, channels, 60)
+    }
+
+    fn streaming(
+        rate: u32,
+        channels: u16,
+        seconds: usize,
+    ) -> Result<(Self, Receiver<CaptureWindow>), AudioError> {
+        let mut state = Self::with_limit(rate, channels, seconds)?;
         let planner =
             VadWindowPlanner::new(u64::from(rate)).map_err(|_| AudioError::InvalidConfig)?;
         let step = (u64::from(rate) * 300 / 1000) as usize;
@@ -465,6 +501,16 @@ impl Normalize for u16 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn input_lease_fences_a_previous_owner_without_opening_a_device() {
+        let lease = super::InputLease::acquire().unwrap();
+        assert!(matches!(
+            super::InputLease::acquire(),
+            Err(super::AudioError::InputBusy)
+        ));
+        drop(lease);
+        assert!(super::InputLease::acquire().is_ok());
+    }
     #[test]
     fn meter_drains_peak_without_changing_pcm_or_capture_status() {
         let state = super::Shared::new(100, 2).unwrap();

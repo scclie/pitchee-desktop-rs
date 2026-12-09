@@ -3,8 +3,10 @@
 //! create and use each analyzer on the same worker thread. only load trusted
 //! libraries: dynamic loading executes native code in this process
 use libloading::Library;
+mod live;
 mod options;
 mod pcm;
+pub use live::{LiveOutput, LivePitch, NativeLive, SpectrumFrame};
 pub use pcm::{Pcm, PcmError};
 #[cfg(test)]
 mod abi_tests;
@@ -75,6 +77,7 @@ type DetectVad = unsafe extern "C" fn(
 
 #[derive(Debug)]
 pub enum CoreError {
+    Live(&'static str),
     MissingLibraryPath,
     InteriorNul(std::ffi::NulError),
     Library(libloading::Error),
@@ -91,6 +94,7 @@ pub enum CoreError {
 impl fmt::Display for CoreError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Live(message) => f.write_str(message),
             Self::MissingLibraryPath => {
                 write!(f, "PITCHEE_CORE_LIBRARY must name the pinned Core library")
             }

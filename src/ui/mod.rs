@@ -15,6 +15,7 @@ mod passages;
 pub mod pitch;
 mod player;
 mod reading_passage;
+mod realtime;
 mod recording_stage;
 mod result_chart;
 mod result_comparison;

@@ -12,6 +12,7 @@ pub mod navigation;
 pub mod passages;
 pub mod playback;
 pub mod preferences;
+pub mod realtime;
 pub mod recording;
 pub mod result;
 pub mod session;

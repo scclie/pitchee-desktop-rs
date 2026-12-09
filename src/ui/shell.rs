@@ -16,6 +16,7 @@ use gpui::{
 };
 
 pub struct Shell {
+    realtime: Entity<super::realtime::Realtime>,
     history: Entity<super::history::History>,
     _history_subscription: Subscription,
     analysis: Entity<super::analysis::Analysis>,
@@ -67,6 +68,7 @@ impl Shell {
         root_focus.focus(window);
         let history = cx.new(super::history::History::new);
         let analysis = cx.new(super::analysis::Analysis::new);
+        let realtime = cx.new(super::realtime::Realtime::new);
         let subscription = cx.subscribe(
             &analysis,
             |shell, _, _: &super::analysis::HistoryChanged, cx| {
@@ -74,6 +76,7 @@ impl Shell {
             },
         );
         let mut shell = Self {
+            realtime,
             analysis,
             history,
             _history_subscription: subscription,
@@ -421,6 +424,9 @@ impl Shell {
             if self.selected == Destination::Analysis {
                 self.analysis.update(cx, |view, cx| view.cancel(cx));
             }
+            if self.selected == Destination::Pitch {
+                self.realtime.update(cx, |view, cx| view.pause(cx));
+            }
             self.more = None;
             self.more_subscription = None;
             self.palette_subscription = None;
@@ -585,6 +591,16 @@ impl Render for Shell {
             div()
                 .size_full()
                 .child(self.history.clone())
+                .into_any_element()
+        } else if self.selected == Destination::Pitch {
+            self.realtime.update(cx, |view, _| {
+                view.palette = self.palette;
+                view.advanced = self.advanced;
+                view.passages = self.passages.clone();
+            });
+            div()
+                .size_full()
+                .child(self.realtime.clone())
                 .into_any_element()
         } else if let Some(more) = &self.more {
             div().size_full().child(more.clone()).into_any_element()

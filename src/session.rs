@@ -356,7 +356,7 @@ impl Drop for Session {
     }
 }
 
-trait Input {
+pub(crate) trait Input {
     fn meter(&self) -> Option<crate::audio::CaptureMeter> {
         None
     }

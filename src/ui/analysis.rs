@@ -17,6 +17,7 @@ use gpui::{
 use std::{path::PathBuf, time::Duration};
 
 pub(super) struct Analysis {
+    pub(super) tools_panel: bool,
     pub(super) previous: Option<crate::history::HistoryEntry>,
     pub(super) compare_previous: bool,
     pub(super) comparison_focus: FocusHandle,
@@ -58,6 +59,7 @@ pub(super) struct Analysis {
 impl Analysis {
     pub fn new(cx: &mut Context<Self>) -> Self {
         Self {
+            tools_panel: false,
             previous: None,
             compare_previous: false,
             comparison_focus: cx.focus_handle(),
@@ -298,6 +300,18 @@ impl Render for Analysis {
             }));
         }
         let scheme = ThemeScheme::new(self.palette, appearance_mode(window.appearance()));
+        if self.tools_panel {
+            return div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(px(18.))
+                .when(self.player.is_some(), |view| {
+                    view.child(self.player_content(&scheme, window, cx))
+                })
+                .child(self.reading_passage(&scheme, window, cx))
+                .into_any_element();
+        }
         let color = |role| rgba(scheme.color(role).to_rgba());
         if self.detail.is_some() {
             return self.detail_view(&scheme, window, cx).into_any_element();
