@@ -335,6 +335,15 @@ impl History {
                                     ""
                                 }
                             ))
+                            .child(self.history_actions(&self.entries[index], scheme, window, cx))
+                            .when(self.entries[index].pinned, |view| {
+                                view.child(
+                                    div()
+                                        .text_size(px(11.))
+                                        .text_color(color(ThemeRole::Primary))
+                                        .child("Pinned"),
+                                )
+                            })
                             .on_click(cx.listener(move |view, event, window, cx| {
                                 if matches!(event, gpui::ClickEvent::Mouse(_)) {
                                     view.open(index, window, cx);

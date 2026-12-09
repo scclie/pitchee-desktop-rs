@@ -14,6 +14,11 @@ use gpui::{
 };
 
 pub(super) struct History {
+    pub(super) action_focus: Vec<[FocusHandle; 2]>,
+    pub(super) confirm_focus: [FocusHandle; 2],
+    pub(super) pending_delete: Option<HistoryEntry>,
+    pub(super) mutation_busy: bool,
+    pub(super) mutation_task: Option<Task<()>>,
     pub(super) opened_days: Vec<crate::calendar::LocalDate>,
     pub(super) activity_month: Option<crate::calendar::LocalDate>,
     pub(super) activity_day: Option<crate::calendar::LocalDate>,
@@ -31,7 +36,7 @@ pub(super) struct History {
     pub(super) loading: bool,
     pub(super) error: Option<String>,
     pub(super) warnings: Vec<String>,
-    detail: Option<Entity<Analysis>>,
+    pub(super) detail: Option<Entity<Analysis>>,
     generation: u64,
     task: Option<Task<()>>,
 }
@@ -39,6 +44,11 @@ pub(super) struct History {
 impl History {
     pub fn new(cx: &mut Context<Self>) -> Self {
         Self {
+            action_focus: Vec::new(),
+            confirm_focus: std::array::from_fn(|_| cx.focus_handle()),
+            pending_delete: None,
+            mutation_busy: false,
+            mutation_task: None,
             opened_days: Vec::new(),
             activity_month: None,
             activity_day: None,
@@ -66,6 +76,9 @@ impl History {
         cx.notify();
     }
     pub fn stop(&mut self, cx: &mut Context<Self>) {
+        if !self.mutation_busy {
+            self.pending_delete = None;
+        }
         if let Some(detail) = &self.detail {
             detail.update(cx, |view, cx| view.cancel(cx));
         }
@@ -116,10 +129,7 @@ impl History {
                 view.warnings = opened.warnings;
                 match result {
                     Ok(listing) => {
-                        view.entries = listing.entries.into_iter().take(100).collect();
-                        view.focus = (0..=view.entries.len())
-                            .map(|_| cx.focus_handle())
-                            .collect();
+                        view.replace_entries(listing.entries, cx);
                         view.warnings.extend(listing.warnings);
                         view.error = None;
                     }
@@ -130,6 +140,9 @@ impl History {
         }));
     }
     pub(super) fn open(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.mutation_busy || self.pending_delete.is_some() {
+            return;
+        }
         let Some(Ok(store)) = self.store.clone() else {
             return;
         };
@@ -205,6 +218,11 @@ impl Render for History {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let scheme = ThemeScheme::new(self.palette, appearance_mode(window.appearance()));
         let color = |role| rgba(scheme.color(role).to_rgba());
+        if self.pending_delete.is_some() {
+            return self
+                .delete_confirmation(&scheme, window, cx)
+                .into_any_element();
+        }
         if let Some(detail) = &self.detail {
             detail.update(cx, |detail, _| {
                 detail.palette = self.palette;
@@ -369,6 +387,14 @@ impl Render for History {
                             .flex_1()
                             .min_w(px(0.))
                             .child(format_timestamp(entry.timestamp_ms))
+                            .when(entry.pinned, |view| {
+                                view.child(
+                                    div()
+                                        .text_size(px(11.))
+                                        .text_color(color(ThemeRole::Primary))
+                                        .child("Pinned"),
+                                )
+                            })
                             .child(format!(
                                 "{}:{:02}",
                                 entry.duration_seconds.round() as u64 / 60,
@@ -390,6 +416,7 @@ impl Render for History {
                                 "Femininity"
                             }),
                     )
+                    .child(self.history_actions(entry, &scheme, window, cx))
                     .on_click(cx.listener(move |view, event, window, cx| {
                         if matches!(event, gpui::ClickEvent::Mouse(_)) {
                             view.open(index, window, cx);
@@ -420,6 +447,71 @@ impl Render for History {
 mod tests {
     use super::*;
     use std::{fs, os::unix::fs::PermissionsExt};
+
+    #[gpui::test]
+    fn row_actions_pin_without_opening_and_delete_only_after_matching_confirmation(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use super::super::dashboard::Page;
+        let directory = tempfile::Builder::new()
+            .prefix("pitchee-history-actions-ui-")
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir_in("/tmp/opencode")
+            .unwrap();
+        let store = HistoryStore::new(directory.path().join("history"));
+        let result = crate::result::AnalysisResult::parse(include_str!(
+            "../../tests/fixtures/native-feminization.json"
+        ))
+        .unwrap();
+        let audio = crate::recording::Recording {
+            samples: vec![0.; 100],
+            sample_rate: 100,
+            channels: 1,
+        };
+        let old = store.append(&result, &audio, 1000).unwrap().id;
+        let new = store.append(&result, &audio, 2000).unwrap().id;
+        let (view, cx) = cx.add_window_view(|_, cx| History::new(cx));
+        cx.simulate_resize(gpui::size(gpui::px(640.), gpui::px(900.)));
+        view.update(cx, |view, cx| {
+            view.store = Some(Ok(store.clone()));
+            view.page = Page::History;
+            view.refresh(cx);
+        });
+        cx.run_until_parked();
+        let pin = cx.debug_bounds("record-action-1-0").unwrap();
+        cx.simulate_click(pin.center(), Default::default());
+        cx.run_until_parked();
+        view.update(cx, |view, _| {
+            assert!(view.detail.is_none());
+            assert_eq!(view.entries[0].id, old);
+            assert!(view.entries[0].pinned);
+        });
+        let delete = cx.debug_bounds("record-action-1-1").unwrap();
+        cx.simulate_click(delete.center(), Default::default());
+        cx.run_until_parked();
+        assert_eq!(store.list().unwrap().entries.len(), 2);
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        view.update(cx, |view, _| assert!(view.pending_delete.is_none()));
+        let delete = cx.debug_bounds("record-action-1-1").unwrap();
+        cx.simulate_click(delete.center(), Default::default());
+        cx.run_until_parked();
+        view.update_in(cx, |view, window, cx| {
+            view.confirm_delete(&old, window, cx);
+            assert!(!view.mutation_busy);
+            assert_eq!(view.pending_delete.as_ref().unwrap().id, new);
+        });
+        cx.simulate_keystrokes("tab enter");
+        cx.run_until_parked();
+        let entries = store.list().unwrap().entries;
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].id, old);
+        view.update(cx, |view, _| {
+            assert!(view.pending_delete.is_none());
+            assert!(view.detail.is_none());
+            assert_eq!(view.entries.len(), 1);
+        });
+    }
 
     #[gpui::test]
     fn activity_preserves_selection_across_months_and_saved_record_navigation(

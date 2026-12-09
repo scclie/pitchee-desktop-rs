@@ -5,6 +5,7 @@ mod analysis;
 pub mod app;
 mod dashboard;
 mod history;
+mod history_actions;
 mod knowledge;
 pub mod more;
 pub mod onboarding;

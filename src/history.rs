@@ -1,4 +1,4 @@
-//! append-only private records, ancestors and other processes of the same user are trusted
+//! private records, ancestors and other processes of the same user are trusted
 use crate::{
     recording::{Recording, recording_path},
     result::AnalysisResult,
@@ -25,6 +25,7 @@ pub struct HistoryStore {
 
 #[derive(Clone, Debug)]
 pub struct HistoryEntry {
+    pub pinned: bool,
     pub id: String,
     pub timestamp_ms: u64,
     pub duration_seconds: f64,
@@ -63,6 +64,71 @@ impl HistoryStore {
         Ok(Self::new(
             recording_path().map_err(other)?.with_file_name("history"),
         ))
+    }
+
+    fn entry_directory(&self, id: &str) -> io::Result<File> {
+        if !valid_id(id) {
+            return Err(other("invalid history id"));
+        }
+        let root = self.directory(false)?;
+        private_directory(&anchor(&root).join(id))
+    }
+
+    pub fn set_pinned(&self, id: &str, pinned: bool) -> io::Result<()> {
+        let directory = self.entry_directory(id)?;
+        let path = anchor(&directory);
+        require_live(&path)?;
+        decode_entry(
+            id,
+            &serde_json::from_slice(&read_private(&path.join("entry.json"), MAX_JSON)?)
+                .map_err(other)?,
+        )?;
+        let mut document = pin_document(&path)?;
+        document["pinned"] = json!(pinned);
+        publish_state(&directory, "pin.json", &document, false)?;
+        // deletion wins even if a pin writer published while cleanup was in flight
+        require_live(&path)
+    }
+
+    /// commit the tombstone before removing only known files, retry completes partial cleanup
+    /// keep the directory and unrelated files, never recursively traverse a saved record
+    pub fn delete(&self, id: &str) -> io::Result<()> {
+        let directory = self.entry_directory(id)?;
+        let path = anchor(&directory);
+        let deleted = is_deleted(&path)?;
+        if !deleted {
+            decode_entry(
+                id,
+                &serde_json::from_slice(&read_private(&path.join("entry.json"), MAX_JSON)?)
+                    .map_err(other)?,
+            )?;
+        }
+        for (name, limit) in [
+            ("audio.wav", MAX_WAV),
+            ("result.json", MAX_JSON),
+            ("entry.json", MAX_JSON),
+            ("pin.json", 4096),
+        ] {
+            match private_file(&path.join(name), limit) {
+                Ok(_) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
+        }
+        if !deleted {
+            match publish_state(
+                &directory,
+                "deleted.json",
+                &json!({"version":1,"deleted":true}),
+                true,
+            ) {
+                Ok(()) => {}
+                Err(error)
+                    if error.kind() == io::ErrorKind::AlreadyExists && is_deleted(&path)? => {}
+                Err(error) => return Err(error),
+            }
+        }
+        cleanup_deleted(&directory)
     }
 
     /// one immutable file per local date avoids cross-instance read-modify-write races
@@ -222,6 +288,7 @@ impl HistoryStore {
         decode_entry(&id, &metadata)
     }
 
+    /// resume only committed deletions, then list the remaining live records
     pub fn list(&self) -> io::Result<HistoryListing> {
         let root = match self.directory(false) {
             Ok(root) => root,
@@ -239,6 +306,11 @@ impl HistoryStore {
             }
             let loaded = (|| {
                 let directory = private_directory(&item.path())?;
+                if is_deleted(&anchor(&directory))? {
+                    // a persisted confirmation survives process exit, finish only that bound directory
+                    cleanup_deleted(&directory)?;
+                    return Ok(None);
+                }
                 let path = anchor(&directory).join("entry.json");
                 let bytes = match read_private(&path, MAX_JSON) {
                     Ok(bytes) => bytes,
@@ -247,6 +319,12 @@ impl HistoryStore {
                 };
                 let value = serde_json::from_slice(&bytes).map_err(other)?;
                 let mut entry = decode_entry(&id, &value)?;
+                match pin_document(&anchor(&directory)) {
+                    Ok(document) => entry.pinned = document["pinned"].as_bool().unwrap_or(false),
+                    Err(error) => listing
+                        .warnings
+                        .push(format!("{id}: could not read pin: {error}")),
+                }
                 if value.get("variation_hz").is_none() {
                     entry.variation_hz =
                         read_private(&anchor(&directory).join("result.json"), MAX_JSON)
@@ -263,9 +341,11 @@ impl HistoryStore {
             }
         }
         listing.entries.sort_by(|a, b| {
-            b.timestamp_ms
-                .cmp(&a.timestamp_ms)
-                .then_with(|| a.id.cmp(&b.id))
+            b.pinned.cmp(&a.pinned).then_with(|| {
+                b.timestamp_ms
+                    .cmp(&a.timestamp_ms)
+                    .then_with(|| a.id.cmp(&b.id))
+            })
         });
         Ok(listing)
     }
@@ -277,11 +357,16 @@ impl HistoryStore {
         let root = self.directory(false)?;
         let directory = private_directory(&anchor(&root).join(id))?;
         let path = anchor(&directory);
+        require_live(&path)?;
         let mut entry = decode_entry(
             id,
             &serde_json::from_slice(&read_private(&path.join("entry.json"), MAX_JSON)?)
                 .map_err(other)?,
         )?;
+        entry.pinned = pin_document(&path)
+            .ok()
+            .and_then(|document| document["pinned"].as_bool())
+            .unwrap_or(false);
         let text =
             String::from_utf8(read_private(&path.join("result.json"), MAX_JSON)?).map_err(other)?;
         let result = AnalysisResult::parse(&text).map_err(other)?;
@@ -315,6 +400,93 @@ fn valid_id(id: &str) -> bool {
         && id.len() > 7
         && id.len() < 96
         && id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+}
+
+fn is_deleted(path: &Path) -> io::Result<bool> {
+    let bytes = match read_private(&path.join("deleted.json"), 4096) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    let value: Value = serde_json::from_slice(&bytes).map_err(other)?;
+    if value["version"].as_u64() == Some(1) && value["deleted"].as_bool() == Some(true) {
+        Ok(true)
+    } else {
+        Err(other("invalid history deletion marker"))
+    }
+}
+fn require_live(path: &Path) -> io::Result<()> {
+    if is_deleted(path)? {
+        Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "history record was deleted",
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+fn cleanup_deleted(directory: &File) -> io::Result<()> {
+    let path = anchor(directory);
+    if !is_deleted(&path)? {
+        return Err(other("history deletion was not committed"));
+    }
+    for (name, limit) in [
+        ("audio.wav", MAX_WAV),
+        ("result.json", MAX_JSON),
+        ("entry.json", MAX_JSON),
+        ("pin.json", 4096),
+    ] {
+        match private_file(&path.join(name), limit) {
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+    directory.sync_all()?;
+    for name in ["audio.wav", "result.json", "entry.json", "pin.json"] {
+        // unlink removes the entry itself, a raced-in symlink is never followed
+        match fs::remove_file(path.join(name)) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+    directory.sync_all()
+}
+fn pin_document(path: &Path) -> io::Result<Value> {
+    let bytes = match read_private(&path.join("pin.json"), 4096) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Ok(json!({"version":1,"pinned":false}));
+        }
+        Err(error) => return Err(error),
+    };
+    let value: Value = serde_json::from_slice(&bytes).map_err(other)?;
+    if value["version"].as_u64() != Some(1) || value["pinned"].as_bool().is_none() {
+        return Err(other("invalid history pin state"));
+    }
+    Ok(value)
+}
+fn publish_state(directory: &File, name: &str, value: &Value, noclobber: bool) -> io::Result<()> {
+    let path = anchor(directory);
+    let mut file = tempfile::Builder::new()
+        .prefix(".state-")
+        .permissions(fs::Permissions::from_mode(0o600))
+        .tempfile_in(&path)?;
+    let bytes = serde_json::to_vec(value).map_err(other)?;
+    if bytes.len() > 4096 {
+        return Err(other("history state exceeds size limit"));
+    }
+    file.write_all(&bytes)?;
+    file.as_file().sync_all()?;
+    if noclobber {
+        file.persist_noclobber(path.join(name))
+            .map_err(|error| error.error)?;
+    } else {
+        file.persist(path.join(name)).map_err(|error| error.error)?;
+    }
+    directory.sync_all()
 }
 
 fn day_filename(day: crate::calendar::LocalDate) -> String {
@@ -416,6 +588,7 @@ fn decode_entry(id: &str, value: &Value) -> io::Result<HistoryEntry> {
         })
     };
     Ok(HistoryEntry {
+        pinned: false,
         id: id.into(),
         timestamp_ms: value["timestamp_ms"]
             .as_u64()

@@ -33,6 +33,7 @@ fn activity_keeps_all_assessments_for_a_day_instead_of_only_the_daily_best() {
     let timestamp = 1798900000000;
     let start = range_start(timestamp, 1).unwrap() as u64;
     let entry = |time: u64, score: f64| HistoryEntry {
+        pinned: false,
         id: time.to_string(),
         timestamp_ms: time,
         duration_seconds: 6.,

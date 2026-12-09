@@ -244,6 +244,7 @@ mod tests {
     use super::*;
     fn entry(timestamp: u64, score: f64, pitch: Option<f64>) -> HistoryEntry {
         HistoryEntry {
+            pinned: false,
             id: timestamp.to_string(),
             timestamp_ms: timestamp,
             duration_seconds: 6.,

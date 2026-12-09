@@ -382,6 +382,15 @@ impl History {
                         "{:.1} · S {:.1}   N {:.1}",
                         entry.score, entry.timbre, entry.naturalness
                     ))
+                    .child(self.history_actions(entry, scheme, window, cx))
+                    .when(entry.pinned, |view| {
+                        view.child(
+                            div()
+                                .text_size(px(11.))
+                                .text_color(color(ThemeRole::Primary))
+                                .child("Pinned"),
+                        )
+                    })
                     .on_click(cx.listener(move |view, event, window, cx| {
                         if matches!(event, gpui::ClickEvent::Mouse(_)) {
                             view.open(index, window, cx);
