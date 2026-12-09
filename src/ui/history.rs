@@ -14,6 +14,9 @@ use gpui::{
 };
 
 pub(super) struct History {
+    pub(super) trend_selected: Option<(crate::dashboard::Metric, String)>,
+    pub(super) trend_bounds: gpui::Bounds<gpui::Pixels>,
+    pub(super) trend_focus: FocusHandle,
     pub(super) action_focus: Vec<[FocusHandle; 2]>,
     pub(super) confirm_focus: [FocusHandle; 2],
     pub(super) pending_delete: Option<HistoryEntry>,
@@ -44,6 +47,9 @@ pub(super) struct History {
 impl History {
     pub fn new(cx: &mut Context<Self>) -> Self {
         Self {
+            trend_selected: None,
+            trend_bounds: Default::default(),
+            trend_focus: cx.focus_handle(),
             action_focus: Vec::new(),
             confirm_focus: std::array::from_fn(|_| cx.focus_handle()),
             pending_delete: None,
@@ -153,9 +159,20 @@ impl History {
         let generation = self.generation;
         self.loading = true;
         self.error = None;
-        let work = cx
-            .background_executor()
-            .spawn(async move { store.load(&entry.id).map_err(|e| e.to_string()) });
+        let work = cx.background_executor().spawn(async move {
+            let saved = store.load(&entry.id).map_err(|e| e.to_string())?;
+            let comparison = store
+                .list()
+                .map(|listing| {
+                    super::result_comparison::previous_entry(
+                        &listing.entries,
+                        &saved.entry.profile,
+                        saved.entry.timestamp_ms,
+                    )
+                })
+                .map_err(|e| e.to_string());
+            Ok::<_, String>((saved, comparison))
+        });
         self.task = Some(cx.spawn_in(window, async move |view, cx| {
             let result = work.await;
             let _ = view.update_in(cx, |view, window, cx| {
@@ -164,10 +181,15 @@ impl History {
                 }
                 view.loading = false;
                 match result {
-                    Ok(saved) => {
+                    Ok((saved, comparison)) => {
                         view.detail = Some(cx.new(|cx| {
                             let mut analysis = Analysis::new(cx);
                             analysis.read_only = true;
+                            analysis.comparison_loaded = true;
+                            match comparison {
+                                Ok(previous) => analysis.previous = previous,
+                                Err(error) => analysis.comparison_error = Some(error),
+                            }
                             analysis.palette = view.palette;
                             analysis.advanced = view.advanced;
                             analysis.state =

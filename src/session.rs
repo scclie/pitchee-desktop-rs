@@ -290,6 +290,14 @@ impl Session {
             .clone()
     }
 
+    pub fn timestamp_ms(&self) -> Option<u64> {
+        self.shared
+            .saved
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .timestamp_ms
+    }
+
     pub fn is_saving(&self) -> bool {
         self.shared
             .saved

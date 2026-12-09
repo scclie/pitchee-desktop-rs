@@ -25,6 +25,7 @@ impl History {
         cx: &mut Context<Self>,
     ) {
         self.page = page;
+        self.trend_selected = None;
         self.scroll = gpui::ScrollHandle::new();
         if page == Page::Activity {
             if self.activity_day.is_none() {
@@ -139,6 +140,7 @@ impl History {
                     .child(range.label())
                     .on_click(cx.listener(move |view, _, window, cx| {
                         view.range = range;
+                        view.trend_selected = None;
                         view.dashboard_focus[index].focus(window);
                         cx.notify();
                     }))
@@ -165,6 +167,7 @@ impl History {
                             _ => return,
                         }
                         view.reveal_dashboard_focus(window);
+                        view.trend_selected = None;
                         cx.notify();
                         cx.stop_propagation();
                     })),
@@ -300,7 +303,7 @@ impl History {
                 });
                 body = body.child(card(scheme).p(px(18.)).child("Latest").child(div().text_size(px(48.)).font_weight(FontWeight::BOLD).child(format!("{}{unit}", metric.format(latest)))).child(latest_date))
                     .child(format!("Average {}   Minimum {}   Maximum {}", metric.format(average(values.iter().copied())), metric.format(values.iter().copied().reduce(f64::min)), metric.format(values.iter().copied().reduce(f64::max))))
-                    .child(trend(&samples, metric, scheme, 180.))
+                    .child(self.interactive_trend(&samples, metric, scheme, window, cx))
                     .child("The chart uses one assessment per day: the one with that day’s highest overall score.")
                     .child(div().text_size(px(20.)).font_weight(FontWeight::BOLD).child("About this metric"))
                     .child(metric.description()).child(div().text_size(px(20.)).font_weight(FontWeight::BOLD).child("Related assessments"));
@@ -406,6 +409,12 @@ impl History {
             .zip(baseline)
             .and_then(|(latest, baseline)| change(latest, baseline));
         let samples = selection.samples(&self.entries, metric);
+        use gpui::AnimationExt;
+        let value_animation = gpui::SharedString::from(format!(
+            "dashboard-value-{}-{:x}",
+            metric.title(),
+            latest.unwrap_or(0.).to_bits()
+        ));
         let mut content = card(scheme)
             .p(px(18.))
             .child(div().font_weight(FontWeight::BOLD).child(metric.title()))
@@ -413,7 +422,16 @@ impl History {
                 div()
                     .text_size(px(if metric == Metric::Overall { 52. } else { 34. }))
                     .font_weight(FontWeight::BOLD)
-                    .child(metric.format(latest)),
+                    .with_animation(
+                        value_animation,
+                        gpui::Animation::new(std::time::Duration::from_millis(650))
+                            .with_easing(gpui::ease_out_quint()),
+                        move |value, fraction| {
+                            value.child(
+                                metric.format(latest.map(|value| value * f64::from(fraction))),
+                            )
+                        },
+                    ),
             )
             .child(format!("Average {}", metric.format(baseline)));
         if let Some(change) = change {
@@ -472,12 +490,21 @@ fn card(scheme: &ThemeScheme) -> Div {
         .bg(rgba(scheme.color(ThemeRole::SurfaceContainerLow).to_rgba()))
 }
 
-fn trend(
+pub(super) fn trend(
     samples: &[(usize, f64)],
     metric: Metric,
     scheme: &ThemeScheme,
     height: f32,
 ) -> impl IntoElement {
+    use gpui::AnimationExt;
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    for (index, value) in samples {
+        index.hash(&mut hasher);
+        value.to_bits().hash(&mut hasher);
+    }
+    let animation_id =
+        gpui::SharedString::from(format!("trend-{}-{:x}", metric.title(), hasher.finish()));
     let values: Vec<_> = samples.iter().map(|(_, value)| *value).collect();
     let (min, max) = if matches!(metric, Metric::Pitch | Metric::Variation) {
         chart_range(&values)
@@ -558,4 +585,10 @@ fn trend(
     .w_full()
     .h(px(height))
     .mt(px(12.))
+    .with_animation(
+        animation_id,
+        gpui::Animation::new(std::time::Duration::from_millis(650))
+            .with_easing(gpui::ease_out_quint()),
+        |chart, fraction| chart.opacity(fraction),
+    )
 }

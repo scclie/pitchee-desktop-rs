@@ -1,14 +1,12 @@
 use super::analysis::Analysis;
 use crate::{
-    advanced::PitchChartStyle,
     design::theme::{ThemeRole, ThemeScheme},
     insight::{Insight, Metric},
     knowledge::{ARTICLES, ArticleKey},
     result::AnalysisResult,
 };
 use gpui::{
-    Context, Div, FontWeight, KeyDownEvent, PathBuilder, ScrollHandle, Window, canvas, div, fill,
-    point, prelude::*, px, rgba,
+    Context, Div, FontWeight, KeyDownEvent, ScrollHandle, Window, div, prelude::*, px, rgba,
 };
 
 #[derive(Clone, Copy)]
@@ -110,6 +108,21 @@ impl Analysis {
         use crate::design::{colors::*, theme::ThemeMode};
         let dark = crate::navigation::appearance_mode(window.appearance()) == ThemeMode::Dark;
         let mut body = div().w_full().flex_none().flex().flex_col().gap(px(12.));
+        body = body.child(div().text_color(color(ThemeRole::OnSurfaceVariant)).child(
+            super::result_comparison::delta_text(
+                self.previous.as_ref().map(|entry| entry.score),
+                Some(result.composite),
+                false,
+            ),
+        ));
+        if let Some(error) = &self.comparison_error {
+            body = body.child(format!("Previous result is unavailable: {error}"));
+        }
+        body = body.child(self.comparison_control(scheme, window, cx));
+        if self.compare_previous {
+            body = body.child("curves and scoring details still describe this recording");
+        }
+        let previous_display = self.previous.as_ref().filter(|_| self.compare_previous);
         if let Some(bottleneck) = &insight.bottleneck {
             body = body.child(
                 div()
@@ -200,18 +213,24 @@ impl Analysis {
             (
                 Metric::Timbre,
                 "Timbre score S",
-                format!("{:.1}", result.vfp),
+                format!(
+                    "{:.1}",
+                    previous_display.map_or(result.vfp, |entry| entry.timbre)
+                ),
             ),
             (
                 Metric::Naturalness,
                 "Naturalness N",
-                format!("{:.1}", result.naturalness),
+                format!(
+                    "{:.1}",
+                    previous_display.map_or(result.naturalness, |entry| entry.naturalness)
+                ),
             ),
             (
                 Metric::Pitch,
                 "Mean pitch F0",
-                result
-                    .mean_hz
+                previous_display
+                    .map_or(result.mean_hz, |entry| entry.mean_hz)
                     .map_or_else(|| "Not detected".into(), |hz| format!("{hz:.0} Hz")),
             ),
         ]
@@ -225,7 +244,28 @@ impl Analysis {
                         .justify_between()
                         .gap(px(12.))
                         .child(label)
-                        .child(div().font_weight(FontWeight::BOLD).child(value)),
+                        .child(
+                            div()
+                                .child(div().font_weight(FontWeight::BOLD).child(value))
+                                .child(
+                                    div()
+                                        .text_size(px(12.))
+                                        .text_color(color(ThemeRole::OnSurfaceVariant))
+                                        .child(super::result_comparison::delta_text(
+                                            self.previous.as_ref().and_then(|entry| match metric {
+                                                Metric::Timbre => Some(entry.timbre),
+                                                Metric::Naturalness => Some(entry.naturalness),
+                                                Metric::Pitch => entry.mean_hz,
+                                            }),
+                                            match metric {
+                                                Metric::Timbre => Some(result.vfp),
+                                                Metric::Naturalness => Some(result.naturalness),
+                                                Metric::Pitch => result.mean_hz,
+                                            },
+                                            metric == Metric::Pitch,
+                                        )),
+                                ),
+                        ),
                     index + 1,
                     Some(DetailPage::Article(ArticleKey::for_metric(metric))),
                     window,
@@ -264,39 +304,10 @@ impl Analysis {
                 cx,
             ),
         );
-        let pitch = super::pitch::segments(&result.windows);
-        let duration = result
-            .windows
-            .iter()
-            .map(|w| w.end_seconds)
-            .chain(result.timbre_windows.iter().map(|w| w.end_seconds))
-            .chain(result.naturalness_windows.iter().map(|w| w.end_seconds))
-            .fold(0., f64::max)
-            .max(0.001);
-        body.child(plot(
-            "Pitch Curve",
-            pitch,
-            duration,
-            600.,
-            self.advanced.pitch.chart_style(),
-            scheme,
-        ))
-        .child(plot(
-            "Timbre score curve",
-            score_segments(&result.timbre_windows),
-            duration,
-            100.,
-            PitchChartStyle::Curve,
-            scheme,
-        ))
-        .child(plot(
-            "Naturalness Curve",
-            score_segments(&result.naturalness_windows),
-            duration,
-            100.,
-            PitchChartStyle::Curve,
-            scheme,
-        ))
+        for chart in 0..3 {
+            body = body.child(self.result_plot(chart, result, scheme, window, cx));
+        }
+        body
     }
 
     pub(super) fn detail_view(
@@ -393,6 +404,7 @@ impl Analysis {
                             "Base {:.1} → Final {:.1}",
                             result.details.base_score, result.composite
                         ));
+                    body = body.children(super::scoring_rules::sections(result, scheme));
                 }
             }
             None => {}
@@ -401,7 +413,7 @@ impl Analysis {
     }
 }
 
-fn score_segments(windows: &[crate::result::ScoreWindow]) -> Vec<Vec<(f64, f64)>> {
+pub(super) fn score_segments(windows: &[crate::result::ScoreWindow]) -> Vec<Vec<(f64, f64)>> {
     let mut segments = Vec::new();
     let mut current = Vec::new();
     let mut end = None;
@@ -419,88 +431,6 @@ fn score_segments(windows: &[crate::result::ScoreWindow]) -> Vec<Vec<(f64, f64)>
         segments.push(current);
     }
     segments
-}
-
-fn plot(
-    title: &'static str,
-    segments: Vec<Vec<(f64, f64)>>,
-    duration: f64,
-    maximum: f64,
-    style: PitchChartStyle,
-    scheme: &ThemeScheme,
-) -> Div {
-    let color = rgba(scheme.color(ThemeRole::Primary).to_rgba());
-    let grid = rgba(scheme.color(ThemeRole::OutlineVariant).to_rgba());
-    let empty = segments.is_empty();
-    div()
-        .w_full()
-        .flex_none()
-        .rounded(px(16.))
-        .p(px(16.))
-        .bg(rgba(scheme.color(ThemeRole::SurfaceContainerLow).to_rgba()))
-        .child(div().font_weight(FontWeight::BOLD).child(title))
-        .child(
-            canvas(
-                move |bounds, _, _| bounds,
-                move |_, bounds, window, _| {
-                    let width = f32::from(bounds.size.width);
-                    let height = f32::from(bounds.size.height);
-                    for fraction in [0., 0.5, 1.] {
-                        let mut path = PathBuilder::stroke(px(1.));
-                        path.move_to(point(bounds.left(), bounds.top() + px(height * fraction)));
-                        path.line_to(point(bounds.right(), bounds.top() + px(height * fraction)));
-                        if let Ok(path) = path.build() {
-                            window.paint_path(path, grid);
-                        }
-                    }
-                    for segment in &segments {
-                        let mut path = PathBuilder::stroke(px(2.));
-                        for (index, (seconds, value)) in segment.iter().enumerate() {
-                            let position = point(
-                                bounds.left() + px((seconds / duration) as f32 * width),
-                                bounds.bottom()
-                                    - px((value / maximum).clamp(0., 1.) as f32 * height),
-                            );
-                            if style == PitchChartStyle::Dots || segment.len() == 1 {
-                                window.paint_quad(fill(
-                                    gpui::Bounds::new(
-                                        position - point(px(2.), px(2.)),
-                                        gpui::size(px(4.), px(4.)),
-                                    ),
-                                    color,
-                                ));
-                            } else if index == 0 {
-                                path.move_to(position);
-                            } else {
-                                path.line_to(position);
-                            }
-                        }
-                        if style == PitchChartStyle::Curve
-                            && segment.len() > 1
-                            && let Ok(path) = path.build()
-                        {
-                            window.paint_path(path, color);
-                        }
-                    }
-                },
-            )
-            .w_full()
-            .h(px(120.))
-            .mt(px(12.)),
-        )
-        .child(
-            div()
-                .text_size(px(12.))
-                .text_color(rgba(scheme.color(ThemeRole::OnSurfaceVariant).to_rgba()))
-                .child(if empty {
-                    "Not detected".into()
-                } else {
-                    format!(
-                        "0 – {duration:.1} s · 0 – {maximum:.0}{}",
-                        if maximum == 600. { " Hz" } else { "" }
-                    )
-                }),
-        )
 }
 
 #[cfg(test)]

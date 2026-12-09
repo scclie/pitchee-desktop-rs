@@ -17,6 +17,16 @@ use gpui::{
 use std::{path::PathBuf, time::Duration};
 
 pub(super) struct Analysis {
+    pub(super) previous: Option<crate::history::HistoryEntry>,
+    pub(super) compare_previous: bool,
+    pub(super) comparison_focus: FocusHandle,
+    pub(super) comparison_loaded: bool,
+    pub(super) comparison_task: Option<Task<()>>,
+    pub(super) comparison_error: Option<String>,
+    pub(super) chart_time: Option<f64>,
+    pub(super) chart_drag: Option<usize>,
+    pub(super) chart_bounds: [gpui::Bounds<gpui::Pixels>; 3],
+    pub(super) chart_focus: [FocusHandle; 3],
     pub(super) capture_visual: super::recording_stage::CaptureVisual,
     pub(super) save_focus: FocusHandle,
     pub(super) save_error: Option<String>,
@@ -48,6 +58,16 @@ pub(super) struct Analysis {
 impl Analysis {
     pub fn new(cx: &mut Context<Self>) -> Self {
         Self {
+            previous: None,
+            compare_previous: false,
+            comparison_focus: cx.focus_handle(),
+            comparison_loaded: false,
+            comparison_task: None,
+            comparison_error: None,
+            chart_time: None,
+            chart_drag: None,
+            chart_bounds: Default::default(),
+            chart_focus: std::array::from_fn(|_| cx.focus_handle()),
             capture_visual: Default::default(),
             save_focus: cx.focus_handle(),
             save_error: None,
@@ -122,6 +142,13 @@ impl Analysis {
                 .cloned(),
         ) {
             Ok(session) => {
+                self.previous = None;
+                self.compare_previous = false;
+                self.comparison_loaded = false;
+                self.comparison_task = None;
+                self.comparison_error = None;
+                self.chart_time = None;
+                self.chart_drag = None;
                 self.capture_visual = Default::default();
                 self.save_error = None;
                 self.player = None;
@@ -163,6 +190,9 @@ impl Analysis {
                                 .and_then(|audio| crate::playback::Playback::new(audio).ok());
                         }
                         view.state = Some(state);
+                        if done {
+                            view.load_comparison(window, cx);
+                        }
                         cx.notify();
                         done
                     })
@@ -210,6 +240,13 @@ impl Analysis {
                 .cloned(),
         ) {
             Ok(session) => {
+                self.previous = None;
+                self.compare_previous = false;
+                self.comparison_loaded = false;
+                self.comparison_task = None;
+                self.comparison_error = None;
+                self.chart_time = None;
+                self.chart_drag = None;
                 self.save_error = None;
                 self.session = Some(session);
                 self.state = Some(SessionState::Starting);
@@ -252,7 +289,9 @@ impl Render for Analysis {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.activation.is_none() {
             self.activation = Some(cx.observe_window_activation(window, |view, window, cx| {
-                if !window.is_window_active() && view.seeking.is_some() {
+                if !window.is_window_active()
+                    && (view.seeking.is_some() || view.chart_drag.is_some())
+                {
                     view.stop_playback();
                     cx.notify();
                 }
@@ -286,7 +325,14 @@ impl Render for Analysis {
                     .flex_col()
                     .items_center()
                     .gap(px(12.))
-                    .child(score_chart(result, window))
+                    .child(score_chart(
+                        result,
+                        self.previous
+                            .as_ref()
+                            .filter(|_| self.compare_previous)
+                            .map_or(result.composite, |entry| entry.score),
+                        window,
+                    ))
                     .when(self.player.is_some(), |content| {
                         content.child(self.player_content(&scheme, window, cx))
                     })
@@ -514,9 +560,9 @@ fn progress_arc(fraction: f64, color: gpui::Rgba) -> impl IntoElement {
     .inset_0()
 }
 
-fn score_chart(result: &crate::result::AnalysisResult, window: &Window) -> gpui::Div {
+fn score_chart(result: &crate::result::AnalysisResult, score: f64, window: &Window) -> gpui::Div {
     use crate::design::colors::{FEMININE, FEMININE_CONTENT, MASCULINE, MASCULINE_CONTENT};
-    let target = result.composite.clamp(0., 100.) as f32;
+    let target = score.clamp(0., 100.) as f32;
     let feminine = if result.score_profile == "masculinization" {
         100. - target
     } else {

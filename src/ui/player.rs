@@ -15,6 +15,7 @@ use std::time::Duration;
 
 impl Analysis {
     pub(super) fn stop_playback(&mut self) {
+        self.chart_drag = None;
         if let Some(player) = &mut self.player {
             player.release_output();
         }
@@ -30,6 +31,7 @@ impl Analysis {
         if player.status().playing {
             player.pause();
         } else {
+            self.chart_time = None;
             let _ = player.play();
         }
         self.poll_playback(window, cx);
@@ -59,6 +61,7 @@ impl Analysis {
     }
 
     fn scrub(&mut self, x: gpui::Pixels, cx: &mut Context<Self>) {
+        self.chart_time = None;
         let Some(player) = &self.player else {
             return;
         };
@@ -70,10 +73,11 @@ impl Analysis {
         }
     }
 
-    fn finish_scrub(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn finish_scrub(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.seeking.take() == Some(true)
             && let Some(player) = &mut self.player
         {
+            self.chart_time = None;
             let _ = player.play();
             self.poll_playback(window, cx);
         }
