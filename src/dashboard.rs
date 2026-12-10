@@ -147,6 +147,36 @@ pub struct Selection {
     pub pitch_average: Option<f64>,
 }
 impl Selection {
+    pub fn build_with_live(
+        entries: &[HistoryEntry],
+        live: &[crate::live_history::LiveEntry],
+        range: Range,
+        now: u64,
+    ) -> io::Result<Self> {
+        let mut selection = Self::build(entries, range, now)?;
+        let start = range
+            .days()
+            .map(|days| range_start(now, days))
+            .transpose()?;
+        selection.pitch_average = average(
+            selection
+                .visible
+                .iter()
+                .filter(|index| entries[**index].timestamp_ms > 0)
+                .filter_map(|index| entries[*index].mean_hz)
+                .chain(
+                    live.iter()
+                        .filter(|entry| {
+                            entry.timestamp_ms > 0
+                                && entry.timestamp_ms <= now
+                                && start.is_none_or(|start| entry.timestamp_ms as i128 >= start)
+                        })
+                        .filter_map(|entry| entry.mean_hz),
+                )
+                .filter(|hz| hz.is_finite() && *hz > 0.),
+        );
+        Ok(selection)
+    }
     pub fn build(entries: &[HistoryEntry], range: Range, now: u64) -> io::Result<Self> {
         let start = range
             .days()

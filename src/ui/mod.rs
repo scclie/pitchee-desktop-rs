@@ -8,6 +8,8 @@ mod dashboard_chart;
 mod history;
 mod history_actions;
 mod knowledge;
+mod live_controls;
+mod live_history;
 pub mod more;
 pub mod onboarding;
 mod onboarding_text;

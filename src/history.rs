@@ -66,6 +66,10 @@ impl HistoryStore {
         ))
     }
 
+    pub fn live_store(&self) -> crate::live_history::LiveStore {
+        crate::live_history::LiveStore::new(self.root.join("realtime"))
+    }
+
     fn entry_directory(&self, id: &str) -> io::Result<File> {
         if !valid_id(id) {
             return Err(other("invalid history id"));
@@ -200,7 +204,7 @@ impl HistoryStore {
         listing.days.dedup();
         Ok(listing)
     }
-    fn directory(&self, create: bool) -> io::Result<File> {
+    pub(crate) fn directory(&self, create: bool) -> io::Result<File> {
         let mut missing = Vec::new();
         if create {
             let mut path = self.root.as_path();
@@ -553,10 +557,10 @@ fn decode_day(bytes: &[u8]) -> io::Result<crate::calendar::LocalDate> {
 fn other(error: impl std::fmt::Display) -> io::Error {
     io::Error::other(error.to_string())
 }
-fn anchor(directory: &File) -> PathBuf {
+pub(crate) fn anchor(directory: &File) -> PathBuf {
     PathBuf::from(format!("/proc/self/fd/{}", directory.as_raw_fd()))
 }
-fn private_directory(path: &Path) -> io::Result<File> {
+pub(crate) fn private_directory(path: &Path) -> io::Result<File> {
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
@@ -579,7 +583,7 @@ fn private_file(path: &Path, limit: u64) -> io::Result<File> {
     }
     Ok(file)
 }
-fn read_private(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
+pub(crate) fn read_private(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     private_file(path, limit)?
         .take(limit + 1)
@@ -589,7 +593,7 @@ fn read_private(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
     }
     Ok(bytes)
 }
-fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -644,7 +648,7 @@ fn decode_entry(id: &str, value: &Value) -> io::Result<HistoryEntry> {
             .into(),
     })
 }
-fn load_audio(path: &Path) -> io::Result<Recording> {
+pub(crate) fn load_audio(path: &Path) -> io::Result<Recording> {
     let mut reader = hound::WavReader::new(private_file(path, MAX_WAV)?).map_err(other)?;
     let spec = reader.spec();
     if spec.sample_format != hound::SampleFormat::Float

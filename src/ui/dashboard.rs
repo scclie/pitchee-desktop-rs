@@ -240,10 +240,11 @@ impl History {
                     .child(self.warnings.join("; ")),
             );
         }
-        let selection = match Selection::build(&self.entries, self.range, now) {
-            Ok(selection) => selection,
-            Err(error) => return body.child(error.to_string()),
-        };
+        let selection =
+            match Selection::build_with_live(&self.entries, &self.live_entries, self.range, now) {
+                Ok(selection) => selection,
+                Err(error) => return body.child(error.to_string()),
+            };
         match self.page {
             Page::Overview => {
                 body = body

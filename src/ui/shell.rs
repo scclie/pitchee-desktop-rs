@@ -19,6 +19,7 @@ pub struct Shell {
     realtime: Entity<super::realtime::Realtime>,
     history: Entity<super::history::History>,
     _history_subscription: Subscription,
+    _live_history_subscription: Subscription,
     analysis: Entity<super::analysis::Analysis>,
     selected: Destination,
     root_focus: FocusHandle,
@@ -75,11 +76,18 @@ impl Shell {
                 shell.history.update(cx, |history, cx| history.refresh(cx))
             },
         );
+        let live_subscription = cx.subscribe(
+            &realtime,
+            |shell, _, _: &super::analysis::HistoryChanged, cx| {
+                shell.history.update(cx, |history, cx| history.refresh(cx))
+            },
+        );
         let mut shell = Self {
             realtime,
             analysis,
             history,
             _history_subscription: subscription,
+            _live_history_subscription: live_subscription,
             selected,
             root_focus,
             focus: std::array::from_fn(|index| {
@@ -131,7 +139,11 @@ impl Shell {
             view.store = history.clone();
             view.refresh(cx);
         });
-        self.analysis.update(cx, |view, _| view.history = history);
+        self.analysis
+            .update(cx, |view, _| view.history = history.clone());
+        self.realtime.update(cx, |view, _| {
+            view.store = history.map(|store| store.map(|store| store.live_store()))
+        });
     }
 
     pub(crate) fn set_advanced(

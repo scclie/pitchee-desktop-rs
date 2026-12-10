@@ -14,6 +14,7 @@ use gpui::{
 };
 
 pub(super) struct History {
+    pub(super) live_entries: Vec<crate::live_history::LiveEntry>,
     pub(super) trend_selected: Option<(crate::dashboard::Metric, String)>,
     pub(super) trend_bounds: gpui::Bounds<gpui::Pixels>,
     pub(super) trend_focus: FocusHandle,
@@ -47,6 +48,7 @@ pub(super) struct History {
 impl History {
     pub fn new(cx: &mut Context<Self>) -> Self {
         Self {
+            live_entries: Vec::new(),
             trend_selected: None,
             trend_bounds: Default::default(),
             trend_focus: cx.focus_handle(),
@@ -122,10 +124,14 @@ impl History {
                     .warnings
                     .push(format!("Could not record activity: {error}"));
             }
-            (store.list().map_err(|e| e.to_string()), opened)
+            (
+                store.list().map_err(|e| e.to_string()),
+                opened,
+                store.live_store().list().map_err(|error| error.to_string()),
+            )
         });
         self.task = Some(cx.spawn_in(window, async move |view, cx| {
-            let (result, opened) = work.await;
+            let (result, opened, live) = work.await;
             let _ = view.update_in(cx, |view, _, cx| {
                 if view.generation != generation {
                     return;
@@ -133,6 +139,16 @@ impl History {
                 view.loading = false;
                 view.opened_days = opened.days;
                 view.warnings = opened.warnings;
+                match live {
+                    Ok(listing) => {
+                        view.live_entries = listing.entries;
+                        view.warnings.extend(listing.warnings);
+                    }
+                    Err(error) => {
+                        view.live_entries.clear();
+                        view.warnings.push(format!("realtime history: {error}"));
+                    }
+                }
                 match result {
                     Ok(listing) => {
                         view.replace_entries(listing.entries, cx);

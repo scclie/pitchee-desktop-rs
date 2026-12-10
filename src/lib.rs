@@ -8,6 +8,7 @@ pub mod design;
 pub mod history;
 pub mod insight;
 pub mod knowledge;
+pub mod live_history;
 pub mod navigation;
 pub mod passages;
 pub mod playback;
