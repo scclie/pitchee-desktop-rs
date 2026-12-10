@@ -14,6 +14,7 @@ pub mod more;
 pub mod onboarding;
 mod onboarding_text;
 mod passages;
+mod piano;
 pub mod pitch;
 mod player;
 mod reading_passage;

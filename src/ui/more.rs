@@ -34,6 +34,7 @@ const MENU_ITEMS: [(&str, Icon, MorePage); 5] = [
 ];
 
 pub struct More {
+    piano: Option<gpui::Entity<super::piano::Piano>>,
     article: Option<crate::knowledge::ArticleKey>,
     page: MorePage,
     settings: SettingsPage,
@@ -81,6 +82,7 @@ impl More {
         cx: &mut Context<Self>,
     ) -> Self {
         Self {
+            piano: None,
             article: None,
             page: MorePage::Menu,
             settings: SettingsPage::Menu,
@@ -271,6 +273,13 @@ impl More {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if page != MorePage::Piano {
+            if let Some(piano) = self.piano.take() {
+                piano.update(cx, |piano, cx| piano.stop(cx));
+            }
+        } else if self.piano.is_none() {
+            self.piano = Some(cx.new(super::piano::Piano::new));
+        }
         self.page = page;
         self.settings = settings;
         self.advanced_drag = None;
@@ -816,6 +825,15 @@ impl Render for More {
             }))
             .child(heading);
         match (self.page, self.settings) {
+            (MorePage::Piano, _) => {
+                if let Some(piano) = &self.piano {
+                    piano.update(cx, |piano, _| {
+                        piano.palette = self.palette;
+                        piano.parent_scroll = self.scroll.clone();
+                    });
+                    body = body.child(spacer(18.)).child(piano.clone());
+                }
+            }
             (MorePage::Settings, SettingsPage::Advanced) => {
                 body = body.children(self.advanced_content(&scheme, window, cx));
             }

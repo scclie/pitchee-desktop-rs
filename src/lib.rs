@@ -11,6 +11,7 @@ pub mod knowledge;
 pub mod live_history;
 pub mod navigation;
 pub mod passages;
+pub mod piano;
 pub mod playback;
 pub mod preferences;
 pub mod realtime;
